@@ -5,6 +5,15 @@ import { derivarHash, generarSalt } from '../core/auth.js';
 
 export const PASSWORD_DEMO = 'demo1234';
 
+// Cuentas que se muestran en la pantalla de inicio de sesión (ver construirDatosDemo).
+export const CUENTAS_DEMO = [
+  { correo: 'docente@edured.cl', rol: 'Docente', nombre: 'Marcela Painemal' },
+  { correo: 'docente.rural@edured.cl', rol: 'Docente rural', nombre: 'Rodrigo Millaleo' },
+  { correo: 'ana@edured.cl', rol: 'Estudiante', nombre: 'Ana Quilodrán' },
+  { correo: 'apoderada@edured.cl', rol: 'Apoderado', nombre: 'Patricia Quilodrán' },
+  { correo: 'directiva@edured.cl', rol: 'Directivo', nombre: 'Carolina Soto' },
+];
+
 const ahora = new Date();
 const enDias = (dias, hora = '15:00') => {
   const f = new Date(ahora);
@@ -70,13 +79,43 @@ async function generarCursos() {
       });
       ids.filter((_, k) => (k + j) % 2 === 0).forEach((est, k) => {
         out.inscripciones.push({ id: `ins-${tid}-${k}`, tutoriaId: tid, estudianteId: est });
-        out.asistencias.push({
-          id: `asi-${tid}-${k}`, tutoriaId: tid, estudianteId: est,
-          presente: (k % 5) !== 0, fecha: enDias(-7 + j),
-        });
       });
     });
   }
+  return out;
+}
+
+// Ocho sesiones de apoyo ya realizadas por curso. La asistencia de cada estudiante queda entre
+// 50% y 100%, con una tasa fija por estudiante (así los datos son los mismos en cada carga).
+const DIAS_SESIONES_PASADAS = [-56, -49, -42, -35, -28, -21, -14, -7];
+
+function generarSesionesPasadas(usuarios, cursos) {
+  const out = { tutorias: [], inscripciones: [], asistencias: [] };
+  const asignaturas = ['asg-len', 'asg-mat', 'asg-cie'];
+  const sumaCaracteres = (texto) => [...texto].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+  cursos.forEach((curso, ci) => {
+    const alumnos = usuarios.filter((u) => u.rol === 'estudiante' && u.cursoIds.includes(curso.id));
+    const docente = curso.establecimientoId === 'est-rural' ? 'usr-docente-rural' : 'usr-docente';
+    DIAS_SESIONES_PASADAS.forEach((dias, s) => {
+      const tid = `tut-${curso.id}-s${s + 1}`;
+      out.tutorias.push({
+        id: tid, titulo: `Sesión de apoyo ${s + 1}`, asignaturaId: asignaturas[(s + ci) % asignaturas.length],
+        docenteId: docente, cursoId: curso.id, inicio: enDias(dias, '15:00'), cupos: 40,
+        establecimientoId: curso.establecimientoId,
+      });
+      alumnos.forEach((a) => {
+        const semilla = sumaCaracteres(a.id);
+        // Tasa entre 50% y 100%, concentrada en valores altos: pocos estudiantes quedan bajo 60%.
+        const u = ((semilla * 37) % 100) / 100;
+        const tasa = Math.round(50 + 50 * Math.pow(u, 0.4));
+        out.inscripciones.push({ id: `ins-${tid}-${a.id}`, tutoriaId: tid, estudianteId: a.id });
+        out.asistencias.push({
+          id: `asi-${tid}-${a.id}`, tutoriaId: tid, estudianteId: a.id,
+          presente: ((semilla + s * 37) % 100) < tasa, fecha: enDias(dias),
+        });
+      });
+    });
+  });
   return out;
 }
 
@@ -137,11 +176,11 @@ export async function construirDatosDemo() {
   ];
 
   const recursos = [
-    { id: 'rec-1', titulo: 'Guía de comprensión lectora: el cuento corto', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-len', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 180 },
-    { id: 'rec-2', titulo: 'Video: fracciones con material concreto', tipo: 'video', nivel: '4° básico', asignaturaId: 'asg-mat', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 2400 },
-    { id: 'rec-3', titulo: 'Ejercicios de multiplicación (nivel 1)', tipo: 'ejercicio', nivel: '4° básico', asignaturaId: 'asg-mat', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 95 },
-    { id: 'rec-5', titulo: 'Lectura: el ciclo de vida de la mariposa', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-cie', creadoPor: 'usr-docente-rural', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 210 },
-    { id: 'rec-4', titulo: 'Ciclo del agua: guía ilustrada', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-cie', creadoPor: 'usr-docente-rural', aprobadoPor: null, estado: 'pendiente', tamanoKb: 320 },
+    { id: 'rec-1', titulo: 'Guía de comprensión lectora: el cuento corto', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-len', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 180, contenido: "Lee el cuento en voz alta dos veces.\n\nPregunta 1: ¿Quién es el personaje principal?\nPregunta 2: ¿Qué problema enfrenta?\nPregunta 3: ¿Cómo termina la historia?\n\nRespondan con una frase completa cada pregunta." },
+    { id: 'rec-2', titulo: 'Video: fracciones con material concreto', tipo: 'video', nivel: '4° básico', asignaturaId: 'asg-mat', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 2400, contenido: "Video corto de 6 minutos. Muestra cómo repartir una pizza en partes iguales con material concreto, y luego representa 1/2, 1/4 y 3/4 con tiras de papel.\n\nAl final, el docente propone tres ejercicios para practicar en casa." },
+    { id: 'rec-3', titulo: 'Ejercicios de multiplicación (nivel 1)', tipo: 'ejercicio', nivel: '4° básico', asignaturaId: 'asg-mat', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 95, contenido: "Nivel 1. Resuelve:\n\n3 x 2 =\n4 x 5 =\n6 x 3 =\n7 x 2 =\n5 x 5 =\n\nRevisa tus respuestas con la tabla de multiplicar." },
+    { id: 'rec-5', titulo: 'Lectura: el ciclo de vida de la mariposa', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-cie', creadoPor: 'usr-docente-rural', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 210, contenido: "La mariposa pasa por cuatro etapas: huevo, oruga, crisálida y adulta.\n\nEn cada etapa, describe qué come y cómo se mueve." },
+    { id: 'rec-4', titulo: 'Ciclo del agua: guía ilustrada', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-cie', creadoPor: 'usr-docente-rural', aprobadoPor: null, estado: 'pendiente', tamanoKb: 320, contenido: "El agua se evapora desde mares y lagos, se condensa en nubes, cae como lluvia y vuelve a escurrirse hacia los ríos.\n\nDibuja el ciclo con cuatro flechas y rotúlalas." },
   ];
 
   const tutorias = [
@@ -156,11 +195,7 @@ export async function construirDatosDemo() {
     { id: 'ins-3', tutoriaId: 'tut-2', estudianteId: 'usr-est-valentina' },
   ];
 
-  const asistencias = [
-    { id: 'asi-1', tutoriaId: 'tut-1', estudianteId: 'usr-est-ana', presente: true, fecha: enDias(-7) },
-    { id: 'asi-2', tutoriaId: 'tut-1', estudianteId: 'usr-est-benjamin', presente: false, fecha: enDias(-7) },
-    { id: 'asi-3', tutoriaId: 'tut-2', estudianteId: 'usr-est-valentina', presente: true, fecha: enDias(-5) },
-  ];
+  const asistencias = []; // la asistencia se registra en las sesiones ya realizadas (ver generarSesionesPasadas)
 
   const resultados = [
     { id: 'res-1', estudianteId: 'usr-est-ana', asignaturaId: 'asg-len', periodo: '2026-1', nota: 3.6 },
@@ -187,9 +222,14 @@ export async function construirDatosDemo() {
   asistencias.push(...cursoCompleto.asistencias);
   tutorias.push(...cursoCompleto.tutorias);
 
+  const sesiones = generarSesionesPasadas(usuarios, cursos);
+  tutorias.push(...sesiones.tutorias);
+  inscripciones.push(...sesiones.inscripciones);
+  asistencias.push(...sesiones.asistencias);
+
   return {
     establecimientos, cursos, asignaturas, usuarios, recursos, tutorias,
-    inscripciones, asistencias, resultados, reglas, recomendaciones: [], informes: [],
+    inscripciones, asistencias, resultados, reglas, recomendaciones: [], historialNotas: [],
   };
 }
 

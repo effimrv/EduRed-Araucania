@@ -72,6 +72,11 @@ export class Almacen {
     return instancia;
   }
 
+  eliminar(coleccion, id) {
+    this.cache.eliminar(coleccion, id);
+    this._propagar({ op: 'eliminar', coleccion, id });
+  }
+
   _propagar(op) {
     if (this.estaEnLinea()) {
       this._aplicar(this.servidor, op);
@@ -86,6 +91,8 @@ export class Almacen {
       if (!repo.buscar(op.coleccion, op.datos.id)) repo.insertar(op.coleccion, op.datos);
     } else if (op.op === 'actualizar') {
       repo.actualizar(op.coleccion, op.id, op.cambios);
+    } else if (op.op === 'eliminar') {
+      repo.eliminar(op.coleccion, op.id);
     }
   }
 
