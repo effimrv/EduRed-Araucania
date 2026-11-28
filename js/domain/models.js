@@ -98,18 +98,17 @@ export class Recurso extends Entidad {
     this.aprobadoPor = datos.aprobadoPor ?? null;
     this.estado = datos.estado ?? 'pendiente';
     this.tamanoKb = datos.tamanoKb ?? 0; // tamaño comprimido para descarga offline
+    this.contenido = datos.contenido ?? ''; // texto de la guía, ejercicio o guion del video
+    this.enlace = datos.enlace ?? ''; // enlace externo opcional (solo https)
     this.validar();
   }
 
   validar() {
     if (!this.titulo) throw new ValidationError('El recurso necesita título.');
+    if (!this.contenido && !this.enlace) throw new ValidationError('El recurso necesita contenido o un enlace.');
+    if (this.enlace && !/^https:\/\/\S+$/.test(this.enlace)) throw new ValidationError('El enlace debe comenzar con https://.');
     if (!Recurso.TIPOS.includes(this.tipo)) throw new ValidationError('Tipo de recurso inválido.');
     if (!Recurso.ESTADOS.includes(this.estado)) throw new ValidationError('Estado inválido.');
-  }
-
-  aprobar(aprobadorId) {
-    this.estado = 'aprobado';
-    this.aprobadoPor = aprobadorId;
   }
 }
 
@@ -168,6 +167,27 @@ export class Resultado extends Entidad {
   }
 }
 
+// Registro de cada corrección de una nota: qué valor había, cuál quedó y por qué.
+export class HistorialNota extends Entidad {
+  constructor(datos = {}) {
+    super(datos);
+    this.resultadoId = datos.resultadoId;
+    this.estudianteId = datos.estudianteId;
+    this.asignaturaId = datos.asignaturaId;
+    this.periodo = datos.periodo;
+    this.notaAnterior = Number(datos.notaAnterior);
+    this.notaNueva = Number(datos.notaNueva);
+    this.motivo = datos.motivo ?? '';
+    this.corregidoPor = datos.corregidoPor;
+    this.validar();
+  }
+
+  validar() {
+    if (!this.motivo.trim()) throw new ValidationError('La corrección necesita un motivo.');
+    if (this.notaAnterior === this.notaNueva) throw new ValidationError('La corrección no cambia la nota.');
+  }
+}
+
 export class Regla extends Entidad {
   constructor(datos = {}) {
     super(datos);
@@ -177,6 +197,13 @@ export class Regla extends Entidad {
     this.recursoId = datos.recursoId;
     this.aprobadaPor = datos.aprobadaPor ?? null; // las reglas deben estar aprobadas por un docente
     this.activa = datos.activa ?? true;
+    this.validar();
+  }
+
+  validar() {
+    if (!this.nombre) throw new ValidationError('La regla necesita nombre.');
+    if (!(this.umbral >= 1 && this.umbral <= 7)) throw new ValidationError('El umbral debe estar entre 1,0 y 7,0.');
+    if (!this.recursoId) throw new ValidationError('La regla necesita un recurso sugerido.');
   }
 
   estaVigente() {
@@ -195,16 +222,6 @@ export class Recomendacion extends Entidad {
   }
 }
 
-export class Informe extends Entidad {
-  constructor(datos = {}) {
-    super(datos);
-    this.tipo = datos.tipo; // 'estudiante' | 'apoderado' | 'docente' | 'directivo'
-    this.generadoPor = datos.generadoPor;
-    this.periodo = datos.periodo;
-    this.filas = datos.filas ?? [];
-  }
-}
-
 export const COLECCIONES = {
   establecimientos: Establecimiento,
   usuarios: Usuario,
@@ -215,9 +232,9 @@ export const COLECCIONES = {
   inscripciones: Inscripcion,
   asistencias: Asistencia,
   resultados: Resultado,
+  historialNotas: HistorialNota,
   reglas: Regla,
   recomendaciones: Recomendacion,
-  informes: Informe,
 };
 
 export { ROLES };

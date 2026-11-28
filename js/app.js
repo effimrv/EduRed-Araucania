@@ -2,17 +2,21 @@
 
 import { Almacen, ColaSincronizacion } from './core/sync.js';
 import { iniciarSesion } from './core/auth.js';
+import { Descargas } from './core/descargas.js';
+import { sesionVencida } from './core/sesion.js';
+import { estudiantesVisibles } from './core/rbac.js';
 import * as S from './domain/servicios.js';
-import { cargarDemo, PASSWORD_DEMO } from './data/seed.js';
+import { ValidationError } from './domain/models.js';
+import { cargarDemo, CUENTAS_DEMO, PASSWORD_DEMO } from './data/seed.js';
 import { esc, toast, encabezado } from './ui/componentes.js';
-import {
-  VISTAS, vistaPermitida, alternarOffline, exportarInforme,
-} from './ui/vistas.js';
+import { VISTAS, vistaPermitida, exportarInforme } from './ui/vistas.js';
 
 const SESION = 'edured:sesion';
 const SIMULAR_OFFLINE = 'edured:simularOffline';
 const VERSION_DATOS = 'edured:versionDatos';
-const VERSION_ACTUAL = '4';
+const VERSION_ACTUAL = '6';
+const ACTIVIDAD = 'edured:ultimaActividad';
+const MENSAJE_INACTIVIDAD = 'Tu sesión se cerró por inactividad. Vuelve a ingresar.';
 const app = document.getElementById('app');
 
 // ---------- Almacenamiento y estado ----------
@@ -25,30 +29,54 @@ const almacen = Almacen.crear({
   estaEnLinea: () => navigator.onLine && storage.getItem(SIMULAR_OFFLINE) !== '1',
 });
 
+const descargas = new Descargas(storage);
+
 const estado = {
   usuario: null,
   filtros: {},
+  recursoAbierto: null,
+  aviso: null,
 };
 
 function sesionGuardada() {
   const id = sessionStorage.getItem(SESION);
-  return id ? almacen.buscar('usuarios', id) : null;
+  if (!id) return null;
+  if (sesionVencida(sessionStorage.getItem(ACTIVIDAD))) {
+    sessionStorage.removeItem(SESION);
+    estado.aviso = MENSAJE_INACTIVIDAD;
+    return null;
+  }
+  return almacen.buscar('usuarios', id);
+}
+
+function marcarActividad() {
+  if (estado.usuario) sessionStorage.setItem(ACTIVIDAD, String(Date.now()));
+}
+
+function cerrarSesion(aviso = null) {
+  sessionStorage.removeItem(SESION);
+  sessionStorage.removeItem(ACTIVIDAD);
+  estado.usuario = null;
+  estado.recursoAbierto = null;
+  estado.aviso = aviso;
+  location.hash = '';
+  renderRuta();
 }
 
 function ctx() {
-  return { usuario: estado.usuario, almacen, filtros: estado.filtros };
+  return {
+    usuario: estado.usuario,
+    almacen,
+    filtros: estado.filtros,
+    descargas,
+    enLinea: almacen.estaEnLinea(),
+    recursoAbierto: estado.recursoAbierto,
+  };
 }
 
 // ---------- Login ----------
 
 function vistaLogin() {
-  const cuentas = [
-    ["docente@edured.cl", "Docente", "Marcela Painemal"],
-    ["docente.rural@edured.cl", "Docente rural", "Rodrigo Millaleo"],
-    ["ana@edured.cl", "Estudiante", "Ana Quilodrán"],
-    ["apoderada@edured.cl", "Apoderado", "Patricia Quilodrán"],
-    ["directiva@edured.cl", "Directivo", "Carolina Soto"],
-  ];
   app.innerHTML = `
     <section class="login">
       <div class="login-caja">
@@ -65,6 +93,7 @@ function vistaLogin() {
         <div class="login-panel">
           <div class="tarjeta login-form">
             <h2>Ingresar</h2>
+            ${estado.aviso ? `<p class="login-aviso" role="status">${esc(estado.aviso)}</p>` : ''}
             <form data-form="login">
               <label>Correo<input name="correo" type="email" autocomplete="username" required></label>
               <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
@@ -76,7 +105,7 @@ function vistaLogin() {
             <h3>Cuentas de demostración</h3>
             <p class="suave">Contraseña para todas: <code>${esc(PASSWORD_DEMO)}</code></p>
             <div class="demo-grid">
-              ${cuentas.map(([correo, rol, nombre]) => `
+              ${CUENTAS_DEMO.map(({ correo, rol, nombre }) => `
                 <button class="demo-item" data-action="cuentaDemo" data-correo="${esc(correo)}">
                   <strong>${esc(rol)}</strong>
                   <small>${esc(nombre)}</small>
@@ -166,16 +195,17 @@ const acciones = {
     document.querySelector('input[name="password"]').value = PASSWORD_DEMO;
     document.querySelector('form[data-form="login"] button[type="submit"]').focus();
   },
-  cerrarSesion: () => {
-    sessionStorage.removeItem(SESION);
-    estado.usuario = null;
-    location.hash = '';
-    renderRuta();
-  },
+  cerrarSesion: () => cerrarSesion(),
   alternarSimulacion: () => {
     const simulando = storage.getItem(SIMULAR_OFFLINE) === '1';
     storage.setItem(SIMULAR_OFFLINE, simulando ? '0' : '1');
-    toast(simulando ? 'Conexión restablecida.' : 'Modo sin conexión activado: las escrituras se encolan.');
+    if (simulando) {
+      // Al volver la conexión, los cambios pendientes se envían solos.
+      const n = almacen.sincronizar();
+      toast(n ? `Conexión restablecida: se enviaron ${n} cambios.` : 'Conexión restablecida.');
+    } else {
+      toast('Modo sin conexión activado: tus cambios se guardan en este equipo.');
+    }
     renderRuta();
   },
   sincronizar: () => {
@@ -186,22 +216,59 @@ const acciones = {
   aprobarRecurso: ({ id }) => {
     S.aprobarRecurso(estado.usuario, almacen, id);
     toast('Recurso aprobado.');
+    renderRuta();
   },
-  alternarOffline: ({ id }) => {
-    alternarOffline(id);
+  rechazarRecurso: ({ id }) => {
+    S.rechazarRecurso(estado.usuario, almacen, id);
+    toast('Recurso rechazado.');
+    renderRuta();
+  },
+  abrirRecurso: ({ id }) => {
+    estado.recursoAbierto = id;
+    renderRuta();
+    document.querySelector('.visor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  cerrarRecurso: () => {
+    estado.recursoAbierto = null;
+    renderRuta();
+  },
+  descargarRecurso: ({ id }) => {
+    const recurso = almacen.buscar('recursos', id);
+    if (!recurso || recurso.estado !== 'aprobado') throw new ValidationError('Solo se guardan recursos aprobados.');
+    descargas.agregar(recurso);
+    toast('Recurso guardado en este equipo.');
+    renderRuta();
+  },
+  quitarDescarga: ({ id }) => {
+    descargas.quitar(id);
+    toast('Recurso quitado de este equipo.');
     renderRuta();
   },
   inscribirse: ({ id }) => {
     S.inscribirse(estado.usuario, almacen, id);
     toast('Te inscribiste en la tutoría.');
+    renderRuta();
+  },
+  cancelarInscripcion: ({ id }) => {
+    S.cancelarInscripcion(estado.usuario, almacen, id);
+    toast('Inscripción cancelada.');
+    renderRuta();
   },
   marcarRecomendacion: ({ id, estado: nuevo }) => {
     S.marcarRecomendacion(estado.usuario, almacen, id, nuevo);
     toast('Recomendación actualizada.');
+    renderRuta();
   },
-  generarRecomendaciones: ({ id }) => {
-    const nuevas = S.generarRecomendaciones(estado.usuario, almacen, id);
-    toast(nuevas.length ? `Se generaron ${nuevas.length} recomendación(es).` : 'No hay recomendaciones nuevas para este estudiante.');
+  alternarRegla: ({ id }) => {
+    S.alternarRegla(estado.usuario, almacen, id);
+    toast('Regla actualizada.');
+    renderRuta();
+  },
+  generarRecomendacionesCurso: ({ curso }) => {
+    const alcance = estudiantesVisibles(estado.usuario, almacen).filter((e) => !curso || e.cursoIds.includes(curso));
+    const total = alcance.reduce((n, e) => n + S.generarRecomendaciones(estado.usuario, almacen, e.id).length, 0);
+    toast(total ? `Se generaron ${total} recomendación(es).` : 'No hay recomendaciones nuevas.');
+    renderRuta();
   },
   descargarInforme: () => exportarInforme(ctx()),
 };
@@ -213,6 +280,8 @@ const formularios = {
       const usuario = await iniciarSesion(almacen, datos.get('correo'), datos.get('password'));
       sessionStorage.setItem(SESION, usuario.id);
       estado.usuario = usuario;
+      estado.aviso = null;
+      marcarActividad();
       location.hash = '#/inicio';
       renderRuta();
     } catch (error) {
@@ -229,6 +298,8 @@ const formularios = {
       asignaturaId: d.get('asignaturaId'),
       nivel: d.get('nivel'),
       tamanoKb: Number(d.get('tamanoKb')) || 0,
+      contenido: d.get('contenido').trim(),
+      enlace: d.get('enlace').trim(),
     });
     toast('Propuesta enviada. Queda pendiente de aprobación.');
     renderRuta();
@@ -264,6 +335,31 @@ const formularios = {
     toast('Nota registrada.');
     renderRuta();
   },
+  corregirResultado: (form) => {
+    const d = new FormData(form);
+    S.corregirResultado(estado.usuario, almacen, {
+      resultadoId: d.get('resultadoId'),
+      nota: d.get('nota'),
+      motivo: d.get('motivo'),
+    });
+    toast('Nota corregida. Quedó registrada en el historial.');
+    renderRuta();
+  },
+  generarRecomendaciones: (form) => {
+    const nuevas = S.generarRecomendaciones(estado.usuario, almacen, new FormData(form).get('estudianteId'));
+    toast(nuevas.length ? `Se generaron ${nuevas.length} recomendación(es).` : 'No hay recomendaciones nuevas para este estudiante.');
+    renderRuta();
+  },
+  cambiarPassword: async (form) => {
+    const d = new FormData(form);
+    await S.cambiarPassword(estado.usuario, almacen, {
+      actual: d.get('actual'),
+      nueva: d.get('nueva'),
+      confirmacion: d.get('confirmacion'),
+    });
+    form.reset();
+    toast('Contraseña actualizada.');
+  },
   guardarRegla: (form) => {
     const d = new FormData(form);
     S.guardarRegla(estado.usuario, almacen, {
@@ -278,7 +374,11 @@ const formularios = {
 };
 
 // Delegación de eventos: un solo listener para toda la aplicación.
+// Cualquier interacción renueva la sesión.
+['pointerdown', 'keydown'].forEach((tipo) => document.addEventListener(tipo, marcarActividad, { capture: true }));
+
 document.addEventListener('click', (evento) => {
+  marcarActividad();
   const boton = evento.target.closest('[data-action]');
   if (!boton || boton.disabled) return;
   evento.preventDefault();
@@ -288,6 +388,7 @@ document.addEventListener('click', (evento) => {
 document.addEventListener('submit', (evento) => {
   const form = evento.target.closest('form[data-form]');
   if (!form) return;
+  marcarActividad();
   evento.preventDefault();
   ejecutar(() => formularios[form.dataset.form]?.(form));
 });
@@ -321,6 +422,11 @@ window.addEventListener('online', () => {
   renderRuta();
 });
 window.addEventListener('offline', renderRuta);
+
+// Revisa la inactividad cada 30 segundos, aunque no haya interacción.
+setInterval(() => {
+  if (estado.usuario && sesionVencida(sessionStorage.getItem(ACTIVIDAD))) cerrarSesion(MENSAJE_INACTIVIDAD);
+}, 30_000);
 
 async function arrancar() {
   // Si cambian los datos de demostración, se recargan una vez por versión.
