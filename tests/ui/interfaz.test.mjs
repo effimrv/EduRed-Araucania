@@ -268,6 +268,9 @@ test(saltar('funcional: el usuario cambia su contraseña y la nueva funciona al 
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Contraseña actualizada')));
 
   await page.click('button[data-action="cerrarSesion"]');
+  // La app pide confirmación antes de cerrar la sesión.
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
   await page.waitForSelector('form[data-form="login"]');
   await sleep(300); // la app vuelve a dibujar el login al cambiar la ruta; esperamos a que termine
   await entrar(page, 'ana@edured.cl', 'nueva1234');
@@ -287,6 +290,9 @@ test(saltar('seguridad: la política de contenido bloquea scripts externos'), { 
 
 async function cambiarCuenta(page, correo, clave = 'demo1234') {
   await page.click('button[data-action="cerrarSesion"]');
+  // La app pide confirmación antes de cerrar la sesión.
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
   await page.waitForSelector('form[data-form="login"]');
   await sleep(300);
   await entrar(page, correo, clave);
@@ -444,5 +450,19 @@ test(saltar('reglas: una regla sin aprobación no muestra el botón de activar o
   await page.waitForSelector('#vista');
   assert.equal(await page.$('button[data-action="alternarRegla"][data-id="reg-3"]'), null);
   assert.match(await page.$eval('#vista', (el) => el.innerText), /Pendiente de aprobación/);
+  await cerrar();
+});
+
+test(saltar('cerrar sesión pide confirmación y se puede cancelar'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'ana@edured.cl');
+  await page.click('button[data-action="cerrarSesion"]');
+  await page.waitForSelector('.aviso-central [data-cancelar]');
+  await page.click('.aviso-central [data-cancelar]');
+  assert.ok(await page.$('.barra-lateral'), 'al cancelar, la sesión sigue abierta');
+  await page.click('button[data-action="cerrarSesion"]');
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForSelector('form[data-form="login"]');
   await cerrar();
 });

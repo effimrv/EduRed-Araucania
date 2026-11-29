@@ -200,7 +200,10 @@ const acciones = {
     document.querySelector('input[name="password"]').value = PASSWORD_DEMO;
     document.querySelector('form[data-form="login"] button[type="submit"]').focus();
   },
-  cerrarSesion: () => cerrarSesion(),
+  cerrarSesion: async () => {
+    const confirmado = await confirmarCentral('¿Seguro que quieres cerrar sesión?', 'Cerrar sesión');
+    if (confirmado) cerrarSesion();
+  },
   alternarSimulacion: () => {
     const simulando = storage.getItem(SIMULAR_OFFLINE) === '1';
     storage.setItem(SIMULAR_OFFLINE, simulando ? '0' : '1');

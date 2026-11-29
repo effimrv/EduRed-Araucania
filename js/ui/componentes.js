@@ -110,10 +110,11 @@ export function confirmarCentral(mensaje, textoConfirmar = 'Confirmar') {
     const capa = document.createElement('div');
     capa.className = 'aviso-central';
     capa.innerHTML = `
-      <div class="aviso-central-caja" role="alertdialog" aria-modal="true" aria-labelledby="aviso-central-texto">
+      <div class="aviso-central-caja confirmacion" role="alertdialog" aria-modal="true" aria-labelledby="aviso-central-texto">
+        <div class="confirmacion-icono" aria-hidden="true">?</div>
         <p id="aviso-central-texto">${esc(mensaje)}</p>
         <div class="aviso-central-acciones">
-          <button type="button" class="fantasma" data-cancelar>Cancelar</button>
+          <button type="button" class="secundario" data-cancelar>Cancelar</button>
           <button type="button" class="primario" data-confirmar>${esc(textoConfirmar)}</button>
         </div>
       </div>`;
