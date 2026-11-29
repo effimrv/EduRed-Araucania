@@ -11,6 +11,7 @@ import { esc } from '../js/ui/componentes.js';
 import { construirPayloadIA, validarRespuestaIA } from '../js/domain/ia.js';
 import { construirPayloadPlanes, validarRespuestaPlanes } from '../js/domain/planes.js';
 import { periodoActual, PERIODO_RESPALDO } from '../js/domain/periodo.js';
+import * as Acceso from '../js/domain/servicios.js';
 import { sesionVencida, MINUTOS_INACTIVIDAD } from '../js/core/sesion.js';
 import { evaluarReglas, ultimasNotas } from '../js/domain/rules.js';
 import { construirInforme, aCSV, promedio, porcentajeAsistencia, filtrarInforme, resumenInforme } from '../js/domain/reports.js';
@@ -893,4 +894,100 @@ test('recuperación: el mensaje es el mismo si el correo no existe, y una cuenta
     S.restablecerPassword(almacen, { correo: 'benjamin@edured.cl', codigo, nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }),
     ValidationError,
   );
+});
+
+// ---------- Límite de intentos en el ingreso ----------
+
+const MIN = 60 * 1000;
+
+test('ingreso: cinco fallos seguidos bloquean la cuenta; la clave correcta tampoco entra hasta que pase el tiempo', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + MIN }), Acceso.BloqueoLoginError);
+  await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + 14 * MIN }), Acceso.BloqueoLoginError);
+});
+
+test('ingreso: la cuenta se desbloquea al vencer el tiempo', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  const usuario = await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + Acceso.BLOQUEO_CUENTA_MINUTOS * MIN + 1 });
+  assert.equal(usuario.id, 'usr-est-ana');
+});
+
+test('ingreso: un ingreso correcto reinicia el contador de fallos', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA - 1; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora });
+  // Cuatro fallos más no bloquean: el contador empezó de cero.
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA - 1; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  assert.equal((await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora })).id, 'usr-est-ana');
+});
+
+test('ingreso: veinte fallos en quince minutos bloquean el equipo para cualquier cuenta', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_EQUIPO; i += 1) {
+    // Una cuenta distinta en cada intento: ninguna llega a su propio límite.
+    await assert.rejects(Acceso.ingresar(almacen, `intruso${i}@edured.cl`, 'clave-mala', { ahora }), CredencialesInvalidasError);
+  }
+  await assert.rejects(Acceso.ingresar(almacen, 'benjamin@edured.cl', 'demo1234', { ahora }), Acceso.BloqueoLoginError);
+  await assert.rejects(Acceso.ingresar(almacen, 'docente@edured.cl', 'demo1234', { ahora: ahora + 14 * MIN }), Acceso.BloqueoLoginError);
+  assert.equal((await Acceso.ingresar(almacen, 'docente@edured.cl', 'demo1234', { ahora: ahora + Acceso.BLOQUEO_EQUIPO_MINUTOS * MIN + 1 })).id, 'usr-docente');
+});
+
+test('ingreso: los fallos que pasan de la ventana de quince minutos no cuentan para el equipo', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_EQUIPO - 1; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, `intruso${i}@edured.cl`, 'clave-mala', { ahora }), CredencialesInvalidasError);
+  }
+  // Un fallo más, dieciséis minutos después: los anteriores ya no cuentan.
+  await assert.rejects(Acceso.ingresar(almacen, 'intruso-final@edured.cl', 'clave-mala', { ahora: ahora + 16 * MIN }), CredencialesInvalidasError);
+  assert.equal((await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + 16 * MIN })).id, 'usr-est-ana');
+});
+
+test('ingreso: la cuenta inexistente y la contraseña incorrecta reciben el mismo mensaje y no revelan intentos restantes', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  const inexistente = await Acceso.ingresar(almacen, 'nadie@edured.cl', 'x', { ahora }).catch((e) => e.message);
+  const incorrecta = await Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }).catch((e) => e.message);
+  assert.equal(inexistente, incorrecta);
+  assert.equal(incorrecta, 'Correo o contraseña incorrectos.');
+  await Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }).catch(() => {});
+  const tercera = await Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }).catch((e) => e.message);
+  assert.equal(tercera, incorrecta, 'no dice cuántos intentos quedan');
+});
+
+test('ingreso: el bloqueo de cuenta inexistente tiene el mismo mensaje que el de una cuenta real', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await Acceso.ingresar(almacen, 'nadie@edured.cl', 'x', { ahora }).catch(() => {});
+  }
+  const bloqueoInexistente = await Acceso.ingresar(almacen, 'nadie@edured.cl', 'x', { ahora }).catch((e) => e.message);
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await Acceso.ingresar(almacen, 'ana@edured.cl', 'x', { ahora }).catch(() => {});
+  }
+  const bloqueoReal = await Acceso.ingresar(almacen, 'ana@edured.cl', 'x', { ahora }).catch((e) => e.message);
+  assert.equal(bloqueoInexistente, Acceso.MENSAJE_BLOQUEO_LOGIN);
+  assert.equal(bloqueoReal, Acceso.MENSAJE_BLOQUEO_LOGIN);
+});
+
+test('ingreso: los límites están en constantes exportadas', () => {
+  assert.equal(Acceso.MAX_INTENTOS_CUENTA, 5);
+  assert.equal(Acceso.BLOQUEO_CUENTA_MINUTOS, 15);
+  assert.equal(Acceso.MAX_INTENTOS_EQUIPO, 20);
+  assert.equal(Acceso.VENTANA_EQUIPO_MINUTOS, 15);
+  assert.equal(Acceso.BLOQUEO_EQUIPO_MINUTOS, 15);
 });

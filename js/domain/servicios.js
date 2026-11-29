@@ -3,7 +3,7 @@
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } from '../core/rbac.js';
 import {
-  derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, generarCodigo, LARGO_MINIMO_PASSWORD,
+  iniciarSesion, CredencialesInvalidasError, derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, generarCodigo, LARGO_MINIMO_PASSWORD,
 } from '../core/auth.js';
 
 import { ValidationError } from './models.js';
@@ -564,4 +564,84 @@ export async function restablecerPassword(almacen, { correo, codigo, nueva, conf
   const salt = await generarSalt();
   const passwordHash = await derivarHash(nueva, salt);
   return almacen.actualizar('usuarios', cuenta.id, { salt, passwordHash, debeCambiarPassword: false });
+}
+
+// ---------- Límite de intentos en el ingreso ----------
+// Por cuenta: 5 fallos seguidos bloquean esa cuenta 15 minutos. Un ingreso correcto reinicia el contador.
+// Por equipo: 20 fallos en 15 minutos (sea cual sea la cuenta) bloquean el ingreso desde este equipo 15 minutos.
+// El mensaje es el mismo exista o no la cuenta, y no dice cuántos intentos quedan.
+
+export const MAX_INTENTOS_CUENTA = 5;
+export const BLOQUEO_CUENTA_MINUTOS = 15;
+export const MAX_INTENTOS_EQUIPO = 20;
+export const VENTANA_EQUIPO_MINUTOS = 15;
+export const BLOQUEO_EQUIPO_MINUTOS = 15;
+export const MENSAJE_BLOQUEO_LOGIN = 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentar.';
+
+const MINUTO_MS = 60 * 1000;
+const CLAVE_EQUIPO = 'equipo';
+
+export class BloqueoLoginError extends Error {
+  constructor() {
+    super(MENSAJE_BLOQUEO_LOGIN);
+    this.name = 'BloqueoLoginError';
+  }
+}
+
+function leerIntento(almacen, id) {
+  return almacen.cache.buscar('intentosLogin', id);
+}
+
+function guardarIntento(almacen, id, cambios) {
+  if (leerIntento(almacen, id)) almacen.cache.actualizar('intentosLogin', id, cambios);
+  else almacen.cache.insertar('intentosLogin', { id, ...cambios });
+}
+
+function bloqueadoHasta(registro, ahora) {
+  return Boolean(registro?.bloqueadoHasta) && Date.parse(registro.bloqueadoHasta) > ahora;
+}
+
+function registrarFalloLogin(almacen, correo, ahora) {
+  const cuentaId = `cuenta:${correo}`;
+  const cuenta = leerIntento(almacen, cuentaId);
+  const fallos = (cuenta?.fallosSeguidos ?? 0) + 1;
+  if (fallos >= MAX_INTENTOS_CUENTA) {
+    guardarIntento(almacen, cuentaId, {
+      fallosSeguidos: 0,
+      bloqueadoHasta: new Date(ahora + BLOQUEO_CUENTA_MINUTOS * MINUTO_MS).toISOString(),
+    });
+  } else {
+    guardarIntento(almacen, cuentaId, { fallosSeguidos: fallos, bloqueadoHasta: null });
+  }
+
+  const equipo = leerIntento(almacen, CLAVE_EQUIPO);
+  const desde = ahora - VENTANA_EQUIPO_MINUTOS * MINUTO_MS;
+  const recientes = (equipo?.fallosEquipo ?? []).filter((f) => Date.parse(f) > desde);
+  recientes.push(new Date(ahora).toISOString());
+  if (recientes.length >= MAX_INTENTOS_EQUIPO) {
+    guardarIntento(almacen, CLAVE_EQUIPO, {
+      fallosEquipo: [],
+      bloqueadoHasta: new Date(ahora + BLOQUEO_EQUIPO_MINUTOS * MINUTO_MS).toISOString(),
+    });
+  } else {
+    guardarIntento(almacen, CLAVE_EQUIPO, { fallosEquipo: recientes, bloqueadoHasta: equipo?.bloqueadoHasta ?? null });
+  }
+}
+
+// Único punto de entrada al ingreso desde la interfaz: aplica los límites y luego verifica la contraseña.
+export async function ingresar(almacen, correo, password, { ahora = Date.now() } = {}) {
+  const normal = String(correo ?? '').trim().toLowerCase();
+  if (bloqueadoHasta(leerIntento(almacen, CLAVE_EQUIPO), ahora)) throw new BloqueoLoginError();
+  const cuentaId = `cuenta:${normal}`;
+  if (bloqueadoHasta(leerIntento(almacen, cuentaId), ahora)) throw new BloqueoLoginError();
+
+  try {
+    const usuario = await iniciarSesion(almacen, normal, password);
+    guardarIntento(almacen, cuentaId, { fallosSeguidos: 0, bloqueadoHasta: null });
+    return usuario;
+  } catch (error) {
+    if (!(error instanceof CredencialesInvalidasError)) throw error;
+    registrarFalloLogin(almacen, normal, ahora);
+    throw new CredencialesInvalidasError();
+  }
 }

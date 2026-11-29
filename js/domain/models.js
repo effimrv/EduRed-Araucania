@@ -218,6 +218,18 @@ export class HistorialNota extends Entidad {
   }
 }
 
+// Contador de intentos de ingreso. Vive solo en este equipo: no se sincroniza.
+export class IntentoLogin extends Entidad {
+  constructor(datos = {}) {
+    super(datos);
+    this.id = datos.id;
+    this.fallosSeguidos = datos.fallosSeguidos ?? 0;
+    this.fallosEquipo = datos.fallosEquipo ?? [];
+    this.bloqueadoHasta = datos.bloqueadoHasta ?? null;
+    if (!this.id) throw new ValidationError('El registro de intentos necesita identificador.');
+  }
+}
+
 // Código de recuperación de contraseña. Se guarda solo su hash, nunca el código.
 export class CodigoRecuperacion extends Entidad {
   constructor(datos = {}) {
@@ -297,6 +309,7 @@ export const COLECCIONES = {
   historialNotas: HistorialNota,
   planes: PlanMejora,
   codigosRecuperacion: CodigoRecuperacion,
+  intentosLogin: IntentoLogin,
   reglas: Regla,
   recomendaciones: Recomendacion,
 };

@@ -1,7 +1,7 @@
 // Service Worker: deja la aplicación disponible sin conexión.
 // Estrategia "red primero": si hay conexión, siempre entrega la versión más nueva
 // y guarda una copia; sin conexión, usa la copia guardada.
-const VERSION = 'edured-v14';
+const VERSION = 'edured-v15';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/styles.css', './assets/icon.svg', './assets/logo.png', './assets/fondo-login.svg',
   './js/app.js', './js/core/auth.js', './js/core/rbac.js', './js/core/repository.js', './js/core/sync.js',

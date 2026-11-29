@@ -2,7 +2,6 @@
 
 import { ESTADO_RECOMENDACION } from './domain/estados.js';
 import { Almacen, ColaSincronizacion } from './core/sync.js';
-import { iniciarSesion } from './core/auth.js';
 import { Descargas } from './core/descargas.js';
 import { sesionVencida } from './core/sesion.js';
 import { estudiantesVisibles } from './core/rbac.js';
@@ -424,7 +423,7 @@ const formularios = {
   login: async (form) => {
     const datos = new FormData(form);
     try {
-      const usuario = await iniciarSesion(almacen, datos.get('correo'), datos.get('password'));
+      const usuario = await S.ingresar(almacen, datos.get('correo'), datos.get('password'));
       sessionStorage.setItem(SESION, usuario.id);
       estado.usuario = usuario;
       estado.aviso = null;

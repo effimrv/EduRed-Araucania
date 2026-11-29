@@ -558,3 +558,39 @@ test(saltar('recuperación: el directivo entrega un código y la estudiante camb
   await page.waitForSelector('.barra-lateral');
   await cerrar();
 });
+
+// ---------- Límite de intentos en el ingreso ----------
+
+test(saltar('ingreso: cinco fallos bloquean la cuenta y el ingreso correcto espera a que pase el tiempo'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  // Reloj de la prueba: se puede adelantar para simular que pasan minutos.
+  await page.evaluate(() => {
+    window.__desfase = 0;
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + window.__desfase;
+  });
+  const intentar = async (clave) => {
+    await page.$eval('form[data-form="login"] input[name="password"]', (el) => { el.value = ''; });
+    await page.$eval('form[data-form="login"] input[name="correo"]', (el) => { el.value = 'ana@edured.cl'; });
+    await page.type('form[data-form="login"] input[name="password"]', clave);
+    await page.click('form[data-form="login"] button[type="submit"]');
+    await sleep(250);
+    return page.$eval('#error-login', (el) => el.textContent);
+  };
+  await page.waitForSelector('form[data-form="login"]');
+
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(await intentar('mala-clave'), 'Correo o contraseña incorrectos.');
+  }
+  // El quinto fallo ya bloquea: la clave correcta tampoco entra.
+  assert.match(await intentar('demo1234'), /Demasiados intentos fallidos/);
+  assert.equal(await page.$('.barra-lateral'), null);
+
+  // Pasan dieciséis minutos: el ingreso correcto vuelve a funcionar.
+  await page.evaluate(() => { window.__desfase = 16 * 60 * 1000; });
+  await page.$eval('form[data-form="login"] input[name="password"]', (el) => { el.value = ''; });
+  await page.type('form[data-form="login"] input[name="password"]', 'demo1234');
+  await page.click('form[data-form="login"] button[type="submit"]');
+  await page.waitForSelector('.barra-lateral');
+  await cerrar();
+});

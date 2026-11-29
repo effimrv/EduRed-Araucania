@@ -29,9 +29,15 @@ export class CredencialesInvalidasError extends Error {
   }
 }
 
+// Sal de relleno para cuentas que no existen: así el tiempo de respuesta no revela si el correo está registrado.
+const SAL_RELLENO = '0000000000000000';
+
 export async function iniciarSesion(almacen, correo, password) {
   const usuario = almacen.filtrar('usuarios', (u) => u.correo === correo.trim().toLowerCase())[0];
-  if (!usuario || !usuario.activo) throw new CredencialesInvalidasError();
+  if (!usuario || !usuario.activo) {
+    await derivarHash(password, SAL_RELLENO);
+    throw new CredencialesInvalidasError();
+  }
   const hash = await derivarHash(password, usuario.salt);
   if (hash !== usuario.passwordHash) throw new CredencialesInvalidasError();
   return usuario;
