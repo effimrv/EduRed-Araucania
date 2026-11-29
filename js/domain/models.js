@@ -1,6 +1,7 @@
 // Modelo de dominio de EduRed Araucanía.
 // Cada clase representa una entidad de la BBDD (ver docs/modelo-datos.md).
 
+import { ESTADO_RECOMENDACION } from './estados.js';
 export class ValidationError extends Error {
   constructor(message) {
     super(message);
@@ -100,6 +101,7 @@ export class Recurso extends Entidad {
     this.tamanoKb = datos.tamanoKb ?? 0; // tamaño comprimido para descarga offline
     this.contenido = datos.contenido ?? ''; // texto de la guía, ejercicio o guion del video
     this.enlace = datos.enlace ?? ''; // enlace externo opcional (solo https)
+    this.motivoRechazo = datos.motivoRechazo ?? ''; // obligatorio si el recurso fue rechazado
     this.validar();
   }
 
@@ -107,6 +109,9 @@ export class Recurso extends Entidad {
     if (!this.titulo) throw new ValidationError('El recurso necesita título.');
     if (!this.contenido && !this.enlace) throw new ValidationError('El recurso necesita contenido o un enlace.');
     if (this.enlace && !/^https:\/\/\S+$/.test(this.enlace)) throw new ValidationError('El enlace debe comenzar con https://.');
+    if (this.estado === 'rechazado' && this.motivoRechazo.trim().length < 10) {
+      throw new ValidationError('Un recurso rechazado necesita el motivo del rechazo.');
+    }
     if (!Recurso.TIPOS.includes(this.tipo)) throw new ValidationError('Tipo de recurso inválido.');
     if (!Recurso.ESTADOS.includes(this.estado)) throw new ValidationError('Estado inválido.');
   }
@@ -167,6 +172,28 @@ export class Resultado extends Entidad {
   }
 }
 
+// Plan de mejora semanal. Lo genera la IA como borrador; solo un docente lo aprueba.
+export class PlanMejora extends Entidad {
+  static ESTADOS = ['borrador', 'aprobado', 'descartado'];
+
+  constructor(datos = {}) {
+    super(datos);
+    this.estudianteId = datos.estudianteId;
+    this.periodo = datos.periodo ?? '2026-1';
+    this.origen = datos.origen ?? 'ia';
+    this.estado = datos.estado ?? 'borrador';
+    this.pasos = datos.pasos ?? [];
+    this.revisadoPor = datos.revisadoPor ?? null;
+    this.validar();
+  }
+
+  validar() {
+    if (!PlanMejora.ESTADOS.includes(this.estado)) throw new ValidationError('Estado de plan inválido.');
+    if (!this.estudianteId) throw new ValidationError('El plan necesita una estudiante.');
+    if (!Array.isArray(this.pasos) || this.pasos.length === 0) throw new ValidationError('El plan necesita al menos un paso.');
+  }
+}
+
 // Registro de cada corrección de una nota: qué valor había, cuál quedó y por qué.
 export class HistorialNota extends Entidad {
   constructor(datos = {}) {
@@ -212,13 +239,25 @@ export class Regla extends Entidad {
 }
 
 export class Recomendacion extends Entidad {
+  static ESTADOS = [ESTADO_RECOMENDACION.SUGERIDA, ESTADO_RECOMENDACION.VISTA, ESTADO_RECOMENDACION.DESCARTADA, ESTADO_RECOMENDACION.PENDIENTE];
+  static ORIGENES = ['regla', 'ia'];
+
   constructor(datos = {}) {
     super(datos);
     this.estudianteId = datos.estudianteId;
-    this.reglaId = datos.reglaId;
+    this.reglaId = datos.reglaId ?? null;
     this.recursoId = datos.recursoId;
     this.motivo = datos.motivo ?? '';
-    this.estado = datos.estado ?? 'sugerida'; // sugerida | vista | descartada
+    this.origen = datos.origen ?? 'regla';
+    // ESTADO_RECOMENDACION.PENDIENTE = sugerencia de IA aún no revisada por un docente: no es visible para el estudiante.
+    this.estado = datos.estado ?? ESTADO_RECOMENDACION.SUGERIDA;
+    this.revisadaPor = datos.revisadaPor ?? null;
+    this.validar();
+  }
+
+  validar() {
+    if (!Recomendacion.ESTADOS.includes(this.estado)) throw new ValidationError('Estado de recomendación inválido.');
+    if (!Recomendacion.ORIGENES.includes(this.origen)) throw new ValidationError('Origen de recomendación inválido.');
   }
 }
 
@@ -233,6 +272,7 @@ export const COLECCIONES = {
   asistencias: Asistencia,
   resultados: Resultado,
   historialNotas: HistorialNota,
+  planes: PlanMejora,
   reglas: Regla,
   recomendaciones: Recomendacion,
 };

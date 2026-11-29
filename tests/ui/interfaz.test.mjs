@@ -31,8 +31,9 @@ async function esperarServidor() {
 
 before(async () => {
   if (!disponible) return;
+  // EDURED_SIN_IA: las pruebas nunca llaman al modelo, aunque haya una clave en .env.
   servidor = spawn(process.execPath, ['scripts/servir.mjs'], {
-    env: { ...process.env, PORT: String(PUERTO) }, stdio: 'ignore',
+    env: { ...process.env, PORT: String(PUERTO), EDURED_SIN_IA: '1' }, stdio: 'ignore',
   });
   await esperarServidor();
   navegador = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
@@ -137,19 +138,25 @@ test(saltar('una sesión inactiva se cierra y avisa al volver a ingresar'), { sk
   await cerrar();
 });
 
-test(saltar('el docente corrige una nota y la corrección queda en el historial'), { skip: !disponible }, async () => {
+test(saltar('el docente corrige una nota eligiendo primero a la estudiante y la corrección queda en el historial'), { skip: !disponible }, async () => {
   const { page, cerrar } = await nuevaSesionDeNavegador();
   await entrar(page, 'docente@edured.cl');
   await irA(page, '#/seguimiento');
   await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
-  const idNota = await page.$eval('form[data-form="corregirResultado"] select[name="resultadoId"]', (s) => s.options[0].value);
-  // Hay dos formularios con campo "nota": se acota al de corrección.
+
+  // Paso 1: buscar a la estudiante por nombre. Las asignaturas se habilitan solo después.
   const formulario = 'form[data-form="corregirResultado"]';
-  await page.select(`${formulario} select[name="resultadoId"]`, idNota);
+  await page.type('input[list="lista-estudiantes-correccion"]', 'Ana Quilodrán');
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => !document.querySelector('form[data-form="corregirResultado"] select[name="resultadoId"]').disabled);
+  const opciones = await page.$$eval(`${formulario} select[name="resultadoId"] option`, (os) => os.map((o) => o.textContent));
+  assert.equal(opciones.length, 9, 'solo las asignaturas de la estudiante elegida');
+
+  // Paso 2: elegir la nota, la nueva nota y el motivo.
+  await page.select(`${formulario} select[name="resultadoId"]`, await page.$eval(`${formulario} select[name="resultadoId"]`, (s) => s.options[0].value));
   await page.type(`${formulario} input[name="nota"]`, '6');
   await page.type(`${formulario} input[name="motivo"]`, 'Corrección de prueba');
-  await page.click('form[data-form="corregirResultado"] button[type="submit"]');
-  // La corrección se refleja en el historial de la misma vista.
+  await page.click(`${formulario} button[type="submit"]`);
   await page.waitForFunction(() => document.querySelector('#vista').innerText.includes('Corrección de prueba'));
   assert.match(await page.$eval('#vista', (el) => el.innerText), /Historial de correcciones/);
   await cerrar();
@@ -273,5 +280,169 @@ test(saltar('seguridad: la política de contenido bloquea scripts externos'), { 
   const politica = await page.$eval('meta[http-equiv="Content-Security-Policy"]', (m) => m.content);
   assert.match(politica, /script-src 'self'/);
   assert.match(politica, /object-src 'none'/);
+  await cerrar();
+});
+
+// ---------- IA: revisión humana y aviso cuando no hay servicio ----------
+
+async function cambiarCuenta(page, correo, clave = 'demo1234') {
+  await page.click('button[data-action="cerrarSesion"]');
+  await page.waitForSelector('form[data-form="login"]');
+  await sleep(300);
+  await entrar(page, correo, clave);
+}
+
+test(saltar('IA: sin servicio, el docente ve el aviso y el botón queda desactivado'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/recomendaciones');
+  await page.waitForFunction(() => document.querySelector('#vista').innerText.includes('IA no disponible'));
+  const desactivado = await page.$eval('button[data-action="pedirSugerenciasIA"]', (b) => b.disabled);
+  assert.equal(desactivado, true);
+  await cerrar();
+});
+
+test(saltar('IA: una sugerencia pendiente la ve el docente; el estudiante solo la ve cuando la aprueba'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  const texto = 'Sugerencia de prueba de IA.';
+  await entrar(page, 'docente@edured.cl');
+  // La sugerencia existe igual en la copia local y en el servidor (como si llegara desde la IA).
+  await page.evaluate((motivo) => {
+    const nueva = {
+      id: 'rec-ia-prueba', estudianteId: 'usr-est-benjamin', reglaId: null, recursoId: 'rec-3',
+      motivo, origen: 'ia', estado: 'pendiente_revision', revisadaPor: null, creadoEn: new Date().toISOString(),
+    };
+    ['edured:recomendaciones', 'edured-servidor:recomendaciones'].forEach((clave) => {
+      const lista = JSON.parse(localStorage.getItem(clave));
+      localStorage.setItem(clave, JSON.stringify([...lista, nueva]));
+    });
+  }, texto);
+
+  await irA(page, '#/recomendaciones');
+  await page.waitForFunction((t) => document.querySelector('#vista').innerText.includes(t), {}, texto);
+
+  await cambiarCuenta(page, 'benjamin@edured.cl');
+  await irA(page, '#/recomendaciones');
+  await sleep(200);
+  assert.equal((await page.$eval('#vista', (el) => el.innerText)).includes(texto), false, 'el estudiante no ve la sugerencia pendiente');
+
+  await cambiarCuenta(page, 'docente@edured.cl');
+  await irA(page, '#/recomendaciones');
+  await page.waitForSelector('button[data-action="revisarSugerenciaIA"][data-decision="aprobar"]');
+  await page.click('button[data-action="revisarSugerenciaIA"][data-decision="aprobar"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Sugerencia aprobada')));
+
+  await cambiarCuenta(page, 'benjamin@edured.cl');
+  await irA(page, '#/recomendaciones');
+  await page.waitForFunction((t) => document.querySelector('#vista').innerText.includes(t), {}, texto);
+  await cerrar();
+});
+
+test(saltar('planes de mejora: el docente aprueba un borrador; la estudiante lo ve; la apoderada no'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  const paso = 'Repasa el cuento';
+  await entrar(page, 'docente@edured.cl');
+  // Un borrador de plan, como si la IA lo hubiera creado (en la copia local y en el servidor).
+  await page.evaluate((titulo) => {
+    const plan = {
+      id: 'plan-prueba', estudianteId: 'usr-est-ana', periodo: '2026-1', origen: 'ia', estado: 'borrador',
+      pasos: [{ asignaturaId: 'asg-len', titulo, descripcion: 'Lee cada día diez minutos en voz alta.', recursoId: 'rec-1' }],
+      revisadoPor: null, creadoEn: new Date().toISOString(),
+    };
+    ['edured:planes', 'edured-servidor:planes'].forEach((c) => localStorage.setItem(c, JSON.stringify([...JSON.parse(localStorage.getItem(c) ?? '[]'), plan])));
+  }, paso);
+
+  await irA(page, '#/recomendaciones');
+  await page.waitForFunction(() => document.querySelector('#vista').innerText.includes('Por revisar (1)'));
+  await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
+  assert.match(await page.$eval('#vista', (el) => el.innerText), /Repasa el cuento/);
+  await page.click('button[data-action="revisarPlan"][data-decision="aprobar"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Plan aprobado')));
+
+  await cambiarCuenta(page, 'ana@edured.cl');
+  await irA(page, '#/informes');
+  await page.waitForFunction((t) => document.querySelector('#vista').innerText.includes(t), {}, paso);
+
+  await cambiarCuenta(page, 'apoderada@edured.cl');
+  await irA(page, '#/informes');
+  await sleep(300);
+  assert.equal((await page.$eval('#vista', (el) => el.innerText)).includes('Mi plan de mejora'), false, 'la apoderada no ve el plan');
+  await cerrar();
+});
+
+test(saltar('rechazo de recursos: el docente escribe el motivo y quien propuso el recurso lo ve'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  const motivo = 'El contenido no indica fuentes.';
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/biblioteca');
+  await page.click('button[data-action="rechazarRecurso"][data-id="rec-4"]');
+  await page.waitForSelector('.aviso-central textarea');
+  // Sin motivo no se rechaza: el campo es obligatorio.
+  await page.click('.aviso-central button[type="submit"]');
+  assert.ok(await page.$('.aviso-central textarea'), 'el aviso sigue abierto sin motivo');
+  await page.type('.aviso-central textarea', motivo);
+  await page.click('.aviso-central button[type="submit"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Recurso rechazado')));
+
+  await cambiarCuenta(page, 'docente.rural@edured.cl');
+  await irA(page, '#/biblioteca');
+  await page.waitForFunction((t) => document.querySelector('#vista').innerText.includes(t), {}, motivo);
+  await cerrar();
+});
+
+// ---------- Guion UAT (tests/uat/guion-uat.md): casos E8, E9 y E12, y la regla sin aprobar ----------
+
+test(saltar('UAT E8: la estudiante cancela su inscripción antes del inicio'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'ana@edured.cl');
+  await irA(page, '#/tutorias');
+  await page.click('button[data-action="cancelarInscripcion"][data-id="tut-1"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Inscripción cancelada')));
+  await page.waitForSelector('button[data-action="inscribirse"][data-id="tut-1"]');
+  await cerrar();
+});
+
+test(saltar('UAT E9: el docente registra la asistencia de una tutoría'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/tutorias');
+  await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
+  const formulario = 'form[data-form="guardarAsistencia"][data-tutoria="tut-1"]';
+  await page.click(`${formulario} input[name="presente"][value="usr-est-ana"]`);
+  await page.click(`${formulario} button[type="submit"]`);
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Asistencia guardada')));
+  const registro = await page.evaluate(() => JSON.parse(localStorage.getItem('edured:asistencias'))
+    .find((a) => a.tutoriaId === 'tut-1' && a.estudianteId === 'usr-est-ana'));
+  assert.equal(registro?.presente, true);
+  await cerrar();
+});
+
+test(saltar('UAT E12: la apoderada descarga un CSV solo con los datos de su hija'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'apoderada@edured.cl');
+  await irA(page, '#/informes');
+  // Captura el archivo que se genera al descargar, sin depender del navegador.
+  await page.evaluate(() => {
+    window.__csv = null;
+    const original = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => { window.__csv = blob; return original(blob); };
+  });
+  await page.click('button[data-action="descargarInforme"]');
+  await page.waitForFunction(() => window.__csv !== null);
+  const texto = await page.evaluate(() => window.__csv.text());
+  const lineas = texto.trim().split('\n');
+  assert.equal(lineas[0], 'estudiante,curso,promedio,asistencia_pct,recomendaciones_sugeridas');
+  assert.equal(lineas.length, 2, 'una sola estudiante');
+  assert.match(lineas[1], /^Ana Quilodrán,/);
+  await cerrar();
+});
+
+test(saltar('reglas: una regla sin aprobación no muestra el botón de activar o desactivar'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/recomendaciones');
+  await page.waitForSelector('#vista');
+  assert.equal(await page.$('button[data-action="alternarRegla"][data-id="reg-3"]'), null);
+  assert.match(await page.$eval('#vista', (el) => el.innerText), /Pendiente de aprobación/);
   await cerrar();
 });

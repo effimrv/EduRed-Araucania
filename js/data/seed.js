@@ -33,9 +33,25 @@ const NOMBRES = ['Sofía', 'Matías', 'Isidora', 'Vicente', 'Florencia', 'Joaqu�
 const APELLIDOS = ['Muñoz', 'Rojas', 'Díaz', 'Pérez', 'Soto', 'Contreras', 'Silva', 'Martínez', 'Sepúlveda', 'Morales', 'Vergara', 'Fuentes', 'Hernández', 'Torres', 'Araya', 'Flores', 'Espinoza', 'Valenzuela', 'Castillo', 'Reyes', 'Millaleo', 'Painemal', 'Huenchul', 'Caniupán'];
 const SIN_TILDES = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
+// Asignaturas de 4° básico según las Bases Curriculares chilenas.
+export const ASIGNATURAS_BASICA = [
+  { id: 'asg-len', nombre: 'Lenguaje y comunicación' },
+  { id: 'asg-mat', nombre: 'Matemática' },
+  { id: 'asg-cie', nombre: 'Ciencias naturales' },
+  { id: 'asg-his', nombre: 'Historia, geografía y ciencias sociales' },
+  { id: 'asg-art', nombre: 'Artes visuales' },
+  { id: 'asg-mus', nombre: 'Música' },
+  { id: 'asg-efi', nombre: 'Educación física y salud' },
+  { id: 'asg-tec', nombre: 'Tecnología' },
+  { id: 'asg-ori', nombre: 'Orientación' },
+];
+
 // Notas deterministas entre 2,5 y 6,5 (sin azar, para que las pruebas sean estables)
+// Notas repartidas de forma pareja entre 3,6 y 7,0: cerca de un 10% bajo 4,0, un 60% entre 4,0 y 5,9
+// y un 30% sobre 6,0. Es determinista (sin azar) para que las pruebas sean estables.
 function notaDe(i, asignatura) {
-  const valor = 5.0 + (((i + 1) * (asignatura + 3) * 7) % 31) / 10 - 1.5;
+  const u = (((i + 1) * 37 + (asignatura + 1) * 53) % 100) / 100;
+  const valor = 3.6 + 3.6 * u;
   return Math.round(Math.min(7, Math.max(1, valor)) * 10) / 10;
 }
 
@@ -61,8 +77,13 @@ async function generarCursos() {
         nombre, correo: `${SIN_TILDES(nombre.split(' ')[0])}.${g.prefijo}${k + 1}@edured.cl`,
         rol: 'estudiante', establecimientoId: g.establecimiento, cursoIds: [g.curso],
       }));
-      asignaturas.forEach((asg, a) => out.resultados.push({
-        id: `res-${id}-${a}`, estudianteId: id, asignaturaId: asg, periodo: '2026-1', nota: notaDe(n, a),
+      const alto = n % 2 === 0; // la mitad de los estudiantes generados tiene rendimiento alto
+      // Dos estudiantes con dificultades en casi todo el currículo: su promedio queda bajo 4,0.
+      const enRiesgo = n === 7 || n === 22;
+      ASIGNATURAS_BASICA.forEach((asg, a) => out.resultados.push({
+        id: `res-${id}-${a}`, estudianteId: id, asignaturaId: asg.id, periodo: '2026-1',
+        nota: enRiesgo ? Math.round((3.0 + ((a * 3) % 5) * 0.2) * 10) / 10
+          : alto ? Math.round(Math.min(7, notaDe(n, a) + 1.0) * 10) / 10 : notaDe(n, a),
       }));
     }
     // Dos tutorías por curso (una por asignatura de apoyo), con inscripción de la mitad del curso
@@ -131,11 +152,7 @@ export async function construirDatosDemo() {
     { id: 'cur-4r', nombre: '4° único', nivel: '4° básico', establecimientoId: 'est-rural' },
   ];
 
-  const asignaturas = [
-    { id: 'asg-len', nombre: 'Lenguaje y comunicación', nivel: '4° básico' },
-    { id: 'asg-mat', nombre: 'Matemática', nivel: '4° básico' },
-    { id: 'asg-cie', nombre: 'Ciencias naturales', nivel: '4° básico' },
-  ];
+  const asignaturas = ASIGNATURAS_BASICA.map((a) => ({ ...a, nivel: '4° básico' }));
 
   const usuarios = [
     await usuario('usr-directiva', {
@@ -180,6 +197,8 @@ export async function construirDatosDemo() {
     { id: 'rec-2', titulo: 'Video: fracciones con material concreto', tipo: 'video', nivel: '4° básico', asignaturaId: 'asg-mat', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 2400, contenido: "Video corto de 6 minutos. Muestra cómo repartir una pizza en partes iguales con material concreto, y luego representa 1/2, 1/4 y 3/4 con tiras de papel.\n\nAl final, el docente propone tres ejercicios para practicar en casa." },
     { id: 'rec-3', titulo: 'Ejercicios de multiplicación (nivel 1)', tipo: 'ejercicio', nivel: '4° básico', asignaturaId: 'asg-mat', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 95, contenido: "Nivel 1. Resuelve:\n\n3 x 2 =\n4 x 5 =\n6 x 3 =\n7 x 2 =\n5 x 5 =\n\nRevisa tus respuestas con la tabla de multiplicar." },
     { id: 'rec-5', titulo: 'Lectura: el ciclo de vida de la mariposa', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-cie', creadoPor: 'usr-docente-rural', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 210, contenido: "La mariposa pasa por cuatro etapas: huevo, oruga, crisálida y adulta.\n\nEn cada etapa, describe qué come y cómo se mueve." },
+    { id: 'rec-6', titulo: 'Guía: los pueblos originarios de la Araucanía', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-his', creadoPor: 'usr-docente', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 240, contenido: "Los mapuche habitan el territorio de la Araucanía desde mucho antes de la llegada de los españoles.\n\nEn tu cuaderno, dibuja un mapa de la región y ubica tres lugares que conozcas.\n\nConversen en familia: ¿qué palabras en mapudungun usan en casa?" },
+    { id: 'rec-7', titulo: 'Ejercicio: collage con texturas', tipo: 'ejercicio', nivel: '4° básico', asignaturaId: 'asg-art', creadoPor: 'usr-docente-rural', aprobadoPor: 'usr-docente', estado: 'aprobado', tamanoKb: 130, contenido: "Recoge tres materiales de la naturaleza o de reciclaje: hojas, papel, tela.\n\nCrea un collage que muestre contraste entre una textura suave y una áspera.\n\nEscribe una frase que explique tu elección." },
     { id: 'rec-4', titulo: 'Ciclo del agua: guía ilustrada', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-cie', creadoPor: 'usr-docente-rural', aprobadoPor: null, estado: 'pendiente', tamanoKb: 320, contenido: "El agua se evapora desde mares y lagos, se condensa en nubes, cae como lluvia y vuelve a escurrirse hacia los ríos.\n\nDibuja el ciclo con cuatro flechas y rotúlalas." },
   ];
 
@@ -218,6 +237,15 @@ export async function construirDatosDemo() {
   const cursoCompleto = await generarCursos();
   usuarios.push(...cursoCompleto.usuarios);
   resultados.push(...cursoCompleto.resultados);
+
+  // Las notas de las cuentas demo cubren solo algunas asignaturas: se completan las demás
+  // para que cada estudiante tenga notas en todo el currículo.
+  usuarios.filter((u) => u.rol === 'estudiante').forEach((est, k) => {
+    ASIGNATURAS_BASICA.forEach((asg, a) => {
+      if (resultados.some((r) => r.estudianteId === est.id && r.asignaturaId === asg.id)) return;
+      resultados.push({ id: `res-${est.id}-${asg.id}`, estudianteId: est.id, asignaturaId: asg.id, periodo: '2026-1', nota: notaDe(k + 1, a) });
+    });
+  });
   inscripciones.push(...cursoCompleto.inscripciones);
   asistencias.push(...cursoCompleto.asistencias);
   tutorias.push(...cursoCompleto.tutorias);
@@ -229,7 +257,7 @@ export async function construirDatosDemo() {
 
   return {
     establecimientos, cursos, asignaturas, usuarios, recursos, tutorias,
-    inscripciones, asistencias, resultados, reglas, recomendaciones: [], historialNotas: [],
+    inscripciones, asistencias, resultados, reglas, recomendaciones: [], historialNotas: [], planes: [],
   };
 }
 

@@ -1,20 +1,22 @@
 // Punto de entrada: sesión, enrutado por hash, render de la interfaz y acciones.
 
+import { ESTADO_RECOMENDACION } from './domain/estados.js';
 import { Almacen, ColaSincronizacion } from './core/sync.js';
 import { iniciarSesion } from './core/auth.js';
 import { Descargas } from './core/descargas.js';
 import { sesionVencida } from './core/sesion.js';
 import { estudiantesVisibles } from './core/rbac.js';
+import { estadoIA, pedirSugerenciasIA, pedirPlanesIA } from './core/ia.js';
 import * as S from './domain/servicios.js';
 import { ValidationError } from './domain/models.js';
 import { cargarDemo, CUENTAS_DEMO, PASSWORD_DEMO } from './data/seed.js';
-import { esc, toast, encabezado } from './ui/componentes.js';
+import { esc, toast, encabezado, avisoCentral, confirmarCentral, pedirMotivoCentral } from './ui/componentes.js';
 import { VISTAS, vistaPermitida, exportarInforme } from './ui/vistas.js';
 
 const SESION = 'edured:sesion';
 const SIMULAR_OFFLINE = 'edured:simularOffline';
 const VERSION_DATOS = 'edured:versionDatos';
-const VERSION_ACTUAL = '6';
+const VERSION_ACTUAL = '12';
 const ACTIVIDAD = 'edured:ultimaActividad';
 const MENSAJE_INACTIVIDAD = 'Tu sesión se cerró por inactividad. Vuelve a ingresar.';
 const app = document.getElementById('app');
@@ -36,6 +38,8 @@ const estado = {
   filtros: {},
   recursoAbierto: null,
   aviso: null,
+  ia: null,
+  iaEnCurso: false,
 };
 
 function sesionGuardada() {
@@ -71,6 +75,7 @@ function ctx() {
     descargas,
     enLinea: almacen.estaEnLinea(),
     recursoAbierto: estado.recursoAbierto,
+    ia: { ...estado.ia, enCurso: estado.iaEnCurso },
   };
 }
 
@@ -218,9 +223,16 @@ const acciones = {
     toast('Recurso aprobado.');
     renderRuta();
   },
-  rechazarRecurso: ({ id }) => {
-    S.rechazarRecurso(estado.usuario, almacen, id);
-    toast('Recurso rechazado.');
+  rechazarRecurso: async ({ id }) => {
+    const recurso = almacen.buscar('recursos', id);
+    const motivo = await pedirMotivoCentral(
+      `Vas a rechazar "${recurso?.titulo ?? 'este recurso'}".`,
+      'Motivo del rechazo (quien propuso el recurso lo verá)',
+      'Rechazar recurso',
+    );
+    if (motivo === null) return;
+    S.rechazarRecurso(estado.usuario, almacen, id, motivo);
+    toast('Recurso rechazado. El motivo quedó visible para quien lo propuso.');
     renderRuta();
   },
   abrirRecurso: ({ id }) => {
@@ -264,10 +276,83 @@ const acciones = {
     toast('Regla actualizada.');
     renderRuta();
   },
-  generarRecomendacionesCurso: ({ curso }) => {
+  pedirSugerenciasIA: async ({ curso }) => {
+    if (estado.iaEnCurso) return; // una sola consulta a la vez: cada llamada cuesta tokens
+    const cliente = almacen.estaEnLinea() ? pedirSugerenciasIA : () => Promise.reject(new Error('Sin conexión.'));
+    estado.iaEnCurso = true;
+    renderRuta();
+    let r;
+    try {
+      r = await S.solicitarSugerenciasIA(estado.usuario, almacen, { cursoId: curso }, cliente);
+    } finally {
+      estado.iaEnCurso = false;
+    }
+    if (r.estado === 'respaldo') {
+      toast(`${r.motivo} Se generaron ${r.reglas} recomendaciones por reglas.`);
+    } else if (r.estado === 'sin_necesidad') {
+      toast('Ningún estudiante necesita sugerencias de IA ahora.');
+    } else {
+      toast(`Se crearon ${r.creadas} sugerencias de IA para revisar.`);
+    }
+    renderRuta();
+  },
+  generarPlanesIA: async ({ curso }) => {
+    if (estado.iaEnCurso) return;
+    const cliente = almacen.estaEnLinea() ? pedirPlanesIA : () => Promise.reject(new Error('Sin conexión.'));
+    estado.iaEnCurso = true;
+    renderRuta();
+    let r;
+    try {
+      r = await S.generarPlanesIA(estado.usuario, almacen, { cursoId: curso }, cliente);
+    } finally {
+      estado.iaEnCurso = false;
+    }
+    if (r.estado === 'respaldo') {
+      toast(`${r.motivo} No se crearon planes; las reglas siguen activas.`);
+    } else if (r.estado === 'sin_necesidad') {
+      toast('Ninguna estudiante tiene asignaturas bajo 4,0 para un plan nuevo.');
+    } else {
+      const omitidos = r.omitidos ? ` ${r.omitidos} ya tienen un plan reciente.` : '';
+      toast(`Se crearon ${r.creados} planes en borrador para revisar.${omitidos}`);
+    }
+    renderRuta();
+  },
+  revisarPlan: ({ id, decision }) => {
+    S.revisarPlan(estado.usuario, almacen, id, decision);
+    toast(decision === 'aprobar' ? 'Plan aprobado: la estudiante ya lo puede ver.' : 'Plan descartado.');
+    renderRuta();
+  },
+  revisarSugerenciaIA: ({ id, decision }) => {
+    S.revisarSugerenciaIA(estado.usuario, almacen, id, decision);
+    toast(decision === 'aprobar' ? 'Sugerencia aprobada: el estudiante ya la puede ver.' : 'Sugerencia descartada.');
+    renderRuta();
+  },
+  generarRecomendacionesCurso: async ({ curso }) => {
     const alcance = estudiantesVisibles(estado.usuario, almacen).filter((e) => !curso || e.cursoIds.includes(curso));
-    const total = alcance.reduce((n, e) => n + S.generarRecomendaciones(estado.usuario, almacen, e.id).length, 0);
-    toast(total ? `Se generaron ${total} recomendación(es).` : 'No hay recomendaciones nuevas.');
+    const nombreCurso = curso ? almacen.buscar('cursos', curso)?.nombre : null;
+    const lugar = nombreCurso ? ` de ${nombreCurso}` : '';
+    const confirmado = await confirmarCentral(
+      `Se revisarán ${alcance.length} estudiantes${lugar}. ¿Generar recomendaciones con las reglas aprobadas?`,
+      'Generar',
+    );
+    if (!confirmado) return;
+
+    let creadas = 0;
+    let conNuevas = 0;
+    let yaVigentes = 0;
+    let sinRegla = 0;
+    alcance.forEach((e) => {
+      const vigentesAntes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === e.id && r.estado !== ESTADO_RECOMENDACION.DESCARTADA).length;
+      const nuevas = S.generarRecomendaciones(estado.usuario, almacen, e.id).length;
+      creadas += nuevas;
+      if (nuevas > 0) conNuevas += 1;
+      else if (vigentesAntes > 0) yaVigentes += 1;
+      else sinRegla += 1;
+    });
+    avisoCentral(
+      `Listo: se crearon ${creadas} recomendaciones para ${conNuevas} estudiantes. `
+      + `${yaVigentes} ya tenían recomendaciones vigentes y ${sinRegla} no tienen notas bajo el umbral de una regla vigente.`,
+    );
     renderRuta();
   },
   descargarInforme: () => exportarInforme(ctx()),
@@ -346,8 +431,17 @@ const formularios = {
     renderRuta();
   },
   generarRecomendaciones: (form) => {
-    const nuevas = S.generarRecomendaciones(estado.usuario, almacen, new FormData(form).get('estudianteId'));
-    toast(nuevas.length ? `Se generaron ${nuevas.length} recomendación(es).` : 'No hay recomendaciones nuevas para este estudiante.');
+    const estudianteId = new FormData(form).get('estudianteId');
+    const nuevas = S.generarRecomendaciones(estado.usuario, almacen, estudianteId);
+    if (nuevas.length) {
+      toast(`Se generaron ${nuevas.length} recomendación(es).`);
+    } else {
+      const vigentes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === estudianteId && r.estado !== ESTADO_RECOMENDACION.DESCARTADA);
+      const nombre = almacen.buscar('usuarios', estudianteId)?.nombre ?? 'Esta estudiante';
+      toast(vigentes.length
+        ? `${nombre} ya tiene ${vigentes.length} recomendación(es) vigente(s). Cambia el filtro a "Todas" para verlas, o descártalas para proponerlas de nuevo.`
+        : `${nombre} no tiene asignaturas con nota bajo el umbral de una regla vigente.`);
+    }
     renderRuta();
   },
   cambiarPassword: async (form) => {
@@ -393,6 +487,11 @@ document.addEventListener('submit', (evento) => {
   ejecutar(() => formularios[form.dataset.form]?.(form));
 });
 
+// Enter en un campo de búsqueda no debe enviar un formulario por accidente (por ejemplo, una corrección).
+document.addEventListener('keydown', (evento) => {
+  if (evento.key === 'Enter' && evento.target.matches?.('input[data-filtro]')) evento.preventDefault();
+});
+
 document.addEventListener('change', (evento) => {
   const filtro = evento.target.closest('[data-filtro]');
   if (!filtro) return;
@@ -435,6 +534,7 @@ async function arrancar() {
     storage.setItem(VERSION_DATOS, VERSION_ACTUAL);
   }
   estado.usuario = sesionGuardada();
+  estado.ia = await estadoIA();
   renderRuta();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

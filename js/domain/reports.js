@@ -1,5 +1,6 @@
 // Informes por rol. Cada rol recibe solo las filas que su alcance le permite ver.
 
+import { ESTADO_RECOMENDACION } from './estados.js';
 import { estudiantesVisibles, exigir, PERMISOS } from '../core/rbac.js';
 import { Resultado } from './models.js';
 
@@ -33,7 +34,7 @@ export function construirInforme(usuario, almacen) {
       curso,
       promedio: promedio(mias(resultados)),
       asistencia: porcentajeAsistencia(mias(asistencias)),
-      recomendacionesSugeridas: mias(recomendaciones).filter((r) => r.estado === 'sugerida').length,
+      recomendacionesSugeridas: mias(recomendaciones).filter((r) => r.estado === ESTADO_RECOMENDACION.SUGERIDA).length,
     };
   });
 }
