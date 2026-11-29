@@ -66,3 +66,9 @@ function aleatorio(caracteres, largo) {
 export function generarPasswordTemporal() {
   return `${aleatorio(LETRAS, 1)}${aleatorio(NUMEROS, 1)}${aleatorio(LETRAS + NUMEROS, 8)}`;
 }
+
+// Código numérico de 6 dígitos para recuperar la contraseña (un solo uso y con vencimiento).
+export function generarCodigo() {
+  const numero = crypto.getRandomValues(new Uint32Array(1))[0] % 1000000;
+  return String(numero).padStart(6, '0');
+}

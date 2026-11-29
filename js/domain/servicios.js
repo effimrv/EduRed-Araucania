@@ -3,7 +3,7 @@
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } from '../core/rbac.js';
 import {
-  derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, LARGO_MINIMO_PASSWORD,
+  derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, generarCodigo, LARGO_MINIMO_PASSWORD,
 } from '../core/auth.js';
 
 import { ValidationError } from './models.js';
@@ -502,4 +502,66 @@ export function revisarPlan(usuario, almacen, planId, decision) {
 export function planesDeEstudiante(usuario, almacen) {
   if (usuario.rol !== 'estudiante') return [];
   return almacen.filtrar('planes', (p) => p.estudianteId === usuario.id && p.estado === ESTADO_APROBADO);
+}
+
+// ---------- Recuperación de contraseña ----------
+// Sin correos reales: el directivo genera el código y lo entrega en persona.
+// El código vence, sirve una sola vez y se bloquea tras varios intentos fallidos.
+
+export const MINUTOS_CODIGO_RECUPERACION = 15;
+export const MAX_INTENTOS_CODIGO = 5;
+
+// Solo el directivo genera el código, para una cuenta de su establecimiento.
+export async function generarCodigoRecuperacion(usuario, almacen, usuarioId, { ahora = Date.now() } = {}) {
+  exigir(usuario, PERMISOS.RECUPERACION_GENERAR);
+  const objetivo = usuarioDelEstablecimiento(usuario, almacen, usuarioId);
+  if (!objetivo.activo) throw new ValidationError('La cuenta está dada de baja.');
+  // Un código nuevo invalida los anteriores que todavía sirvieran.
+  almacen.filtrar('codigosRecuperacion', (c) => c.usuarioId === usuarioId && !c.usado)
+    .forEach((c) => almacen.actualizar('codigosRecuperacion', c.id, { usado: true }));
+
+  const codigo = generarCodigo();
+  const salt = await generarSalt();
+  const hashCodigo = await derivarHash(codigo, salt);
+  const expiraEn = new Date(ahora + MINUTOS_CODIGO_RECUPERACION * 60 * 1000).toISOString();
+  almacen.insertar('codigosRecuperacion', { usuarioId, hashCodigo, salt, expiraEn, usado: false, creadoPor: usuario.id });
+  return { codigo, expiraEn };
+}
+
+// Cambia la contraseña con un código válido. El mensaje no revela si el correo existe.
+export async function restablecerPassword(almacen, { correo, codigo, nueva, confirmacion }, { ahora = Date.now() } = {}) {
+  const normal = String(correo ?? '').trim().toLowerCase();
+  const cuenta = almacen.filtrar('usuarios', (u) => u.correo === normal)[0];
+  const invalido = () => new ValidationError('Código inválido, vencido o ya usado.');
+  if (!cuenta || !cuenta.activo) throw invalido();
+
+  const vigentes = almacen.filtrar('codigosRecuperacion', (c) => c.usuarioId === cuenta.id);
+  let coincidente = null;
+  for (const c of vigentes) {
+    if ((await derivarHash(String(codigo ?? '').trim(), c.salt)) === c.hashCodigo) coincidente = c;
+  }
+  if (!coincidente) {
+    // Cada intento fallido cuenta contra los códigos activos; al llegar al máximo, se invalidan.
+    const activos = vigentes.filter((c) => !c.usado);
+    activos.forEach((c) => {
+      const intentos = c.intentos + 1;
+      almacen.actualizar('codigosRecuperacion', c.id, intentos >= MAX_INTENTOS_CODIGO
+        ? { intentos, usado: true }
+        : { intentos });
+    });
+    throw invalido();
+  }
+  if (coincidente.usado) throw new ValidationError('Este código ya fue usado. Pide a la directiva uno nuevo.');
+  if (Date.parse(coincidente.expiraEn) <= ahora) {
+    throw new ValidationError('El código venció. Pide a la directiva uno nuevo.');
+  }
+  if (nueva !== confirmacion) throw new ValidationError('La nueva contraseña no coincide con la confirmación.');
+  const motivo = errorFortaleza(nueva, cuenta.correo);
+  if (motivo) throw new ValidationError(motivo);
+
+  // Solo cuando todo es válido, el código queda consumido y la contraseña cambia.
+  almacen.actualizar('codigosRecuperacion', coincidente.id, { usado: true });
+  const salt = await generarSalt();
+  const passwordHash = await derivarHash(nueva, salt);
+  return almacen.actualizar('usuarios', cuenta.id, { salt, passwordHash, debeCambiarPassword: false });
 }

@@ -1104,6 +1104,7 @@ export function vistaUsuarios(ctx) {
         { titulo: 'Estado', valor: (u) => u.activo ? badge('Activa', 'ok') : badge('De baja', 'peligro') },
         { titulo: 'Acciones', valor: (u) => `<div class="tabla-acciones">
             ${puedeEditar(u) && u.activo ? `<button data-action="editarUsuario" data-id="${esc(u.id)}">Editar</button>` : ''}
+            ${puede(usuario, PERMISOS.RECUPERACION_GENERAR) && u.activo && u.id !== usuario.id ? `<button data-action="generarCodigoRecuperacion" data-id="${esc(u.id)}">Código de recuperación</button>` : ''}
             ${directivo && u.activo && u.id !== usuario.id ? `<button class="fantasma peligro" data-action="darDeBajaUsuario" data-id="${esc(u.id)}">Dar de baja</button>` : ''}
           </div>` },
       ], filas)}

@@ -801,3 +801,96 @@ test('usuarios: la contraseña nueva debe ser fuerte y no contener la parte inic
   await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'corta1', confirmacion: 'corta1' }), ValidationError);
   await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'ana202601', confirmacion: 'ana202601' }), ValidationError);
 });
+
+// ---------- Recuperación de contraseña (tarea 3.6.1) ----------
+
+test('recuperación: solo el directivo genera el código, de una cuenta de su establecimiento', async () => {
+  const almacen = await crearAlmacen();
+  await assert.rejects(S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-docente'), almacen, 'usr-est-ana'), PermisoDenegadoError);
+  await assert.rejects(S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-est-ana'), almacen, 'usr-est-ana'), PermisoDenegadoError);
+  await assert.rejects(S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-valentina'), PermisoDenegadoError);
+
+  const { codigo, expiraEn } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana');
+  assert.match(codigo, /^\d{6}$/);
+  assert.ok(Date.parse(expiraEn) - Date.now() > 14 * 60 * 1000 && Date.parse(expiraEn) - Date.now() <= 15 * 60 * 1000);
+  // El código no se guarda en claro.
+  assert.equal(JSON.stringify(almacen.todos('codigosRecuperacion')).includes(codigo), false);
+});
+
+test('recuperación: con el código correcto la contraseña cambia y el código queda usado', async () => {
+  const almacen = await crearAlmacen();
+  const { codigo } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana');
+  await S.restablecerPassword(almacen, { correo: 'ANA@edured.cl', codigo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' });
+  assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'nuevaClave2026')).id, 'usr-est-ana');
+  await assert.rejects(iniciarSesion(almacen, 'ana@edured.cl', 'demo1234'), CredencialesInvalidasError);
+  // Un código usado no sirve otra vez.
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'otraClave2026', confirmacion: 'otraClave2026' }),
+    ValidationError,
+  );
+});
+
+test('recuperación: un código vencido no sirve', async () => {
+  const almacen = await crearAlmacen();
+  const hace16 = Date.now() - 16 * 60 * 1000;
+  const { codigo } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana', { ahora: hace16 });
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+    /venció/,
+  );
+  assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'demo1234')).id, 'usr-est-ana', 'la contraseña no cambió');
+});
+
+test('recuperación: una contraseña débil se rechaza y no gasta el código', async () => {
+  const almacen = await crearAlmacen();
+  const { codigo } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana');
+  const intento = (nueva) => S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva, confirmacion: nueva });
+  await assert.rejects(intento('solodeletras'), ValidationError);
+  await assert.rejects(intento('corta1'), ValidationError);
+  await assert.rejects(intento('ana202601'), ValidationError, 'no puede contener la parte inicial del correo');
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'buena2026', confirmacion: 'otra2026' }),
+    ValidationError,
+  );
+  // Después de los intentos débiles, el código sigue sirviendo con una contraseña buena.
+  await S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'buena2026', confirmacion: 'buena2026' });
+  assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'buena2026')).id, 'usr-est-ana');
+});
+
+test('recuperación: un código nuevo invalida el anterior; cinco intentos fallidos bloquean el código', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const primero = (await S.generarCodigoRecuperacion(directiva, almacen, 'usr-est-ana')).codigo;
+  const segundo = (await S.generarCodigoRecuperacion(directiva, almacen, 'usr-est-ana')).codigo;
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: primero, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+    ValidationError,
+  );
+  const erroneo = segundo === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i += 1) {
+    await assert.rejects(
+      S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: erroneo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+      ValidationError,
+    );
+  }
+  // Tras cinco intentos fallidos, ni siquiera el código correcto sirve.
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: segundo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+    ValidationError,
+  );
+});
+
+test('recuperación: el mensaje es el mismo si el correo no existe, y una cuenta de baja no se recupera', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const sinCuenta = await S.restablecerPassword(almacen, { correo: 'nadie@edured.cl', codigo: '123456', nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }).catch((e) => e.message);
+  const codigoMalo = await S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: '123456', nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }).catch((e) => e.message);
+  assert.equal(sinCuenta, codigoMalo, 'no revela si el correo existe');
+
+  const { codigo } = await S.generarCodigoRecuperacion(directiva, almacen, 'usr-est-benjamin');
+  S.darDeBajaUsuario(directiva, almacen, 'usr-est-benjamin');
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'benjamin@edured.cl', codigo, nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }),
+    ValidationError,
+  );
+});

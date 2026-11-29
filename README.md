@@ -56,12 +56,22 @@ La IA propone recursos para estudiantes con notas bajo 4,0. Nunca decide sola: c
 - Un estudiante puede tener varios apoderados, y cada apoderado ve solo a sus pupilos.
 - Todas las reglas (permisos, alcance, correo único, rol válido, vínculos del mismo establecimiento) se validan en `js/domain/servicios.js`.
 
+**Recuperación de contraseña**
+
+- En el ingreso, **¿Olvidaste tu contraseña?** pide el correo, el código de 6 dígitos y la contraseña nueva.
+- Solo el **directivo** genera el código, desde la vista *Usuarios*, y debe **entregarlo en persona**. El código no se envía por correo ni se muestra a quien lo pide.
+- El código vence a los **15 minutos**, sirve **una sola vez** y, si se genera uno nuevo, invalida el anterior.
+- Tras **5 intentos fallidos**, el código queda bloqueado.
+- Se guarda solo el hash del código. Una contraseña débil (menos de 8 caracteres, sin letras y números, o con la parte inicial del correo) se rechaza sin gastar el código.
+- En el prototipo el código aparece en pantalla al directivo. **En producción** la recuperación debe enviarse por un canal distinto de la misma pantalla.
+
 **Pendientes de infraestructura** (no se resuelven con cambios en este repositorio)
 - Servidor real con base de datos (la arquitectura está en `docs/`).
 - Sesiones y permisos validados en el servidor; hoy se validan en el navegador.
 - HTTPS y un dominio propio.
 - Auditoría de seguridad y revisión de la Ley 19.628 por un abogado.
 - Recuperación de contraseña por un canal distinto de la misma pantalla (ver sección de recuperación).
+- Límite de intentos por cuenta y por equipo en el ingreso (hoy solo se limitan los códigos).
 
 **Estados de las recomendaciones** (definidos en `js/domain/estados.js`)
 

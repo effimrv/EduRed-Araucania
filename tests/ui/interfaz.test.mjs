@@ -523,3 +523,38 @@ test(saltar('usuarios: el docente edita a una estudiante y el directivo da de ba
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('dada de baja')));
   await cerrar();
 });
+
+// ---------- Recuperación de contraseña (tarea 3.6.1) ----------
+
+test(saltar('recuperación: el directivo entrega un código y la estudiante cambia su contraseña en el login'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'directiva@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.click('button[data-action="generarCodigoRecuperacion"][data-id="usr-est-ana"]');
+  await page.waitForSelector('.aviso-central');
+  const texto = await page.$eval('.aviso-central', (el) => el.innerText);
+  const codigo = texto.match(/Código de recuperación para [^:]+: (\d{6})\./)?.[1];
+  assert.ok(codigo, 'el código aparece en pantalla solo para el directivo');
+  await page.click('.aviso-central [data-cerrar-aviso]');
+
+  await page.evaluate(() => document.querySelector('button[data-action="cerrarSesion"]').click());
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForSelector('button[data-action="mostrarRecuperacion"]');
+  await sleep(300); // el login se vuelve a dibujar al cambiar de ruta; esperamos a que termine
+  await page.click('button[data-action="mostrarRecuperacion"]');
+  await page.waitForSelector('form[data-form="restablecer"]');
+  await page.type('form[data-form="restablecer"] input[name="correo"]', 'ana@edured.cl');
+  await page.type('form[data-form="restablecer"] input[name="codigo"]', codigo);
+  await page.type('form[data-form="restablecer"] input[name="nueva"]', 'nuevaClave2026');
+  await page.type('form[data-form="restablecer"] input[name="confirmacion"]', 'nuevaClave2026');
+  await page.click('form[data-form="restablecer"] button[type="submit"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Contraseña actualizada')));
+
+  await sleep(300);
+  await page.type('form[data-form="login"] input[name="correo"]', 'ana@edured.cl');
+  await page.type('form[data-form="login"] input[name="password"]', 'nuevaClave2026');
+  await page.click('form[data-form="login"] button[type="submit"]');
+  await page.waitForSelector('.barra-lateral');
+  await cerrar();
+});

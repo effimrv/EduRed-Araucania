@@ -39,6 +39,7 @@ const estado = {
   recursoAbierto: null,
   aviso: null,
   editandoId: null,
+  recuperacion: false,
   ia: null,
   iaEnCurso: false,
 };
@@ -98,6 +99,22 @@ function vistaLogin() {
           </ul>
         </div>
         <div class="login-panel">
+          <div class="tarjeta login-recuperar">
+            ${estado.recuperacion ? `
+              <h3>Recuperar contraseña</h3>
+              <p class="suave">Pide el código a la directiva de tu escuela. Vence en 15 minutos y sirve una sola vez.</p>
+              <form data-form="restablecer">
+                <label>Correo<input name="correo" type="email" autocomplete="username" required></label>
+                <label>Código de 6 dígitos<input name="codigo" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></label>
+                <label>Nueva contraseña (mínimo 8, con letras y números)<input name="nueva" type="password" autocomplete="new-password" minlength="8" required></label>
+                <label>Repetir nueva contraseña<input name="confirmacion" type="password" autocomplete="new-password" required></label>
+                <div class="acciones" style="justify-content:space-between">
+                  <button class="primario" type="submit">Cambiar contraseña</button>
+                  <button type="button" class="fantasma" data-action="ocultarRecuperacion">Volver al ingreso</button>
+                </div>
+              </form>` : `
+              <button type="button" class="fantasma" data-action="mostrarRecuperacion">¿Olvidaste tu contraseña?</button>`}
+          </div>
           <div class="tarjeta login-form">
             <h2>Ingresar</h2>
             ${estado.aviso ? `<p class="login-aviso" role="status">${esc(estado.aviso)}</p>` : ''}
@@ -211,6 +228,20 @@ const acciones = {
     estado.editandoId = id;
     renderRuta();
     document.querySelector('form[data-form="editarUsuario"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  },
+  mostrarRecuperacion: () => {
+    estado.recuperacion = true;
+    renderRuta();
+  },
+  ocultarRecuperacion: () => {
+    estado.recuperacion = false;
+    renderRuta();
+  },
+  generarCodigoRecuperacion: async ({ id }) => {
+    const { codigo } = await S.generarCodigoRecuperacion(estado.usuario, almacen, id);
+    const cuenta = almacen.buscar('usuarios', id);
+    avisoCentral(`Código de recuperación para ${cuenta?.nombre ?? 'esta cuenta'}: ${codigo}. `
+      + 'Vence en 15 minutos y sirve una sola vez. Entrégalo en persona; no se volverá a mostrar.');
   },
   cancelarEdicionUsuario: () => {
     estado.editandoId = null;
@@ -473,6 +504,18 @@ const formularios = {
         ? `${nombre} ya tiene ${vigentes.length} recomendación(es) vigente(s). Cambia el filtro a "Todas" para verlas, o descártalas para proponerlas de nuevo.`
         : `${nombre} no tiene asignaturas con nota bajo el umbral de una regla vigente.`);
     }
+    renderRuta();
+  },
+  restablecer: async (form) => {
+    const d = new FormData(form);
+    await S.restablecerPassword(almacen, {
+      correo: d.get('correo'),
+      codigo: d.get('codigo'),
+      nueva: d.get('nueva'),
+      confirmacion: d.get('confirmacion'),
+    });
+    estado.recuperacion = false;
+    toast('Contraseña actualizada. Ya puedes ingresar con tu nueva contraseña.');
     renderRuta();
   },
   cambioObligatorio: async (form) => {

@@ -312,7 +312,8 @@ th { color: var(--texto-suave); font-weight: 600; font-size: .8rem; text-transfo
 .login-panel { display: grid; gap: 16px; }
 .login-form h2, .login-demo h3 { margin-bottom: .75rem; }
 .login-form label { margin-bottom: 1rem; }
-.login-form input { background: #ffffff; color: #1d2433; }
+.login input { background: #ffffff; color: #1d2433; }
+.login .suave { color: #4a5368; }
 .login-error { color: var(--peligro); font-size: .9rem; margin: 0 0 .75rem; }
 .login-aviso {
   padding: .6rem .8rem; margin-bottom: .75rem; border-radius: 10px;
@@ -452,6 +453,8 @@ th { color: var(--texto-suave); font-weight: 600; font-size: .8rem; text-transfo
   font-size: 1.6rem; font-weight: 800;
 }
 .aviso-central-caja.confirmacion p { font-size: 1.15rem; font-weight: 600; margin: 0; }
+.login-recuperar { padding: .9rem 1.1rem; text-align: left; }
+.login-recuperar .suave { font-size: .9rem; }
 .aviso-central-caja.confirmacion .aviso-central-acciones {
   display: grid; grid-template-columns: 1fr 1fr; gap: .75rem;
 }

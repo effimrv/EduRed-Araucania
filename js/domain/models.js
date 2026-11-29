@@ -218,6 +218,26 @@ export class HistorialNota extends Entidad {
   }
 }
 
+// Código de recuperación de contraseña. Se guarda solo su hash, nunca el código.
+export class CodigoRecuperacion extends Entidad {
+  constructor(datos = {}) {
+    super(datos);
+    this.usuarioId = datos.usuarioId;
+    this.hashCodigo = datos.hashCodigo;
+    this.salt = datos.salt;
+    this.expiraEn = datos.expiraEn;
+    this.usado = datos.usado ?? false;
+    this.intentos = datos.intentos ?? 0;
+    this.creadoPor = datos.creadoPor ?? null;
+    this.validar();
+  }
+
+  validar() {
+    if (!this.usuarioId || !this.hashCodigo || !this.salt) throw new ValidationError('Código de recuperación incompleto.');
+    if (!this.expiraEn || Number.isNaN(Date.parse(this.expiraEn))) throw new ValidationError('Fecha de vencimiento inválida.');
+  }
+}
+
 export class Regla extends Entidad {
   constructor(datos = {}) {
     super(datos);
@@ -276,6 +296,7 @@ export const COLECCIONES = {
   resultados: Resultado,
   historialNotas: HistorialNota,
   planes: PlanMejora,
+  codigosRecuperacion: CodigoRecuperacion,
   reglas: Regla,
   recomendaciones: Recomendacion,
 };
