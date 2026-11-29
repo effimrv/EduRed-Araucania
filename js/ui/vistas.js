@@ -1026,20 +1026,26 @@ export function vistaCuenta(ctx) {
 export function vistaAyuda(ctx) {
   const manual = MANUALES[ctx.usuario.rol];
   if (!manual) return vacio('No hay manual para tu rol.');
+  // Agrupa las acciones por pantalla, en el orden del menú.
+  const grupos = manual.pantallas
+    .map((clave) => ({ clave, acciones: manual.acciones.filter((a) => a.pantalla === clave) }))
+    .filter((g) => g.acciones.length > 0);
   return `
     ${encabezado(manual.titulo, manual.resumen)}
-    <section class="tarjeta manual">
-      <ul class="manual-acciones">
-        ${manual.acciones.map((a) => `
-          <li>
-            <span class="badge primario">${esc(etiquetaPantalla(a.pantalla))}</span>
-            <span>${esc(a.texto)}</span>
-          </li>`).join('')}
-      </ul>
-    </section>
-    <section class="tarjeta" style="margin-top:var(--gutter)">
-      <h2>Sin conexión a internet</h2>
-      <p class="suave">Si no hay red, puedes seguir trabajando. Revisa la guía rápida para saber qué se guarda y cómo se envía.</p>
+    <div class="grid dos manual-grupos">
+      ${grupos.map((g) => `
+        <section class="tarjeta manual-grupo">
+          <h2>${esc(etiquetaPantalla(g.clave))}</h2>
+          <ul>
+            ${g.acciones.map((a) => `<li>${esc(a.texto)}</li>`).join('')}
+          </ul>
+        </section>`).join('')}
+    </div>
+    <section class="tarjeta manual-sin-conexion" style="margin-top:var(--gutter)">
+      <div>
+        <h2>Sin conexión a internet</h2>
+        <p class="suave">Si no hay red, puedes seguir trabajando. La guía rápida explica qué se guarda y cómo se envía.</p>
+      </div>
       <a class="boton-enlace" href="ayuda/sin-conexion.html">Abrir la guía sin conexión</a>
     </section>`;
 }
