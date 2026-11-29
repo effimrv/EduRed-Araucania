@@ -2,6 +2,7 @@
 // Cada clase representa una entidad de la BBDD (ver docs/modelo-datos.md).
 
 import { ESTADO_RECOMENDACION } from './estados.js';
+import { PERIODO_RESPALDO } from './periodo.js';
 export class ValidationError extends Error {
   constructor(message) {
     super(message);
@@ -179,7 +180,7 @@ export class PlanMejora extends Entidad {
   constructor(datos = {}) {
     super(datos);
     this.estudianteId = datos.estudianteId;
-    this.periodo = datos.periodo ?? '2026-1';
+    this.periodo = datos.periodo ?? PERIODO_RESPALDO;
     this.origen = datos.origen ?? 'ia';
     this.estado = datos.estado ?? 'borrador';
     this.pasos = datos.pasos ?? [];
