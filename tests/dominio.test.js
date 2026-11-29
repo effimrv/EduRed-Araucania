@@ -8,6 +8,8 @@ import { iniciarSesion, CredencialesInvalidasError } from '../js/core/auth.js';
 import { Resultado, Recurso, ValidationError, Usuario } from '../js/domain/models.js';
 import { Descargas } from '../js/core/descargas.js';
 import { esc } from '../js/ui/componentes.js';
+import { construirPayloadIA, validarRespuestaIA } from '../js/domain/ia.js';
+import { construirPayloadPlanes, validarRespuestaPlanes } from '../js/domain/planes.js';
 import { sesionVencida, MINUTOS_INACTIVIDAD } from '../js/core/sesion.js';
 import { evaluarReglas, ultimasNotas } from '../js/domain/rules.js';
 import { construirInforme, aCSV, promedio, porcentajeAsistencia, filtrarInforme, resumenInforme } from '../js/domain/reports.js';
@@ -141,7 +143,11 @@ test('informes: cada rol recibe solo sus filas y el CSV escapa comas', async () 
   const filas = construirInforme(apoderada, almacen);
   assert.equal(filas.length, 1);
   assert.equal(filas[0].estudiante, 'Ana Quilodrán');
-  assert.equal(filas[0].promedio, 4.4);
+  // El promedio se calcula sobre todas las asignaturas de la estudiante.
+  const notasAna = almacen.filtrar('resultados', (r) => r.estudianteId === 'usr-est-ana').map((r) => r.nota);
+  assert.ok(notasAna.length >= 9, 'Ana tiene notas en todas las asignaturas');
+  const esperado = Math.round((notasAna.reduce((a, b) => a + b, 0) / notasAna.length) * 10) / 10;
+  assert.equal(filas[0].promedio, esperado);
 
   const csv = aCSV([{ estudiante: 'Pérez, Ana', curso: '4° A', promedio: 5, asistencia: 100, recomendacionesSugeridas: 0 }]);
   assert.match(csv, /"Pérez, Ana"/);
@@ -183,8 +189,8 @@ test('biblioteca: un docente puede rechazar un recurso ajeno, nunca el propio', 
   const rural = usuarioDe(almacen, 'usr-docente-rural');
   const urbano = usuarioDe(almacen, 'usr-docente');
   // rec-4 fue propuesto por el docente rural y está pendiente.
-  assert.throws(() => S.rechazarRecurso(rural, almacen, 'rec-4'), PermisoDenegadoError);
-  assert.equal(S.rechazarRecurso(urbano, almacen, 'rec-4').estado, 'rechazado');
+  assert.throws(() => S.rechazarRecurso(rural, almacen, 'rec-4', 'Motivo suficiente.'), PermisoDenegadoError);
+  assert.equal(S.rechazarRecurso(urbano, almacen, 'rec-4', 'Falta fuente bibliográfica.').estado, 'rechazado');
   // Un recurso rechazado ya no se puede aprobar.
   assert.throws(() => S.aprobarRecurso(urbano, almacen, 'rec-4'), ValidationError);
 });
@@ -356,4 +362,287 @@ test('informes: el resumen y los filtros usan el mismo criterio de riesgo', asyn
   assert.equal(filtrarInforme(filas, { alerta: 'asistencia' }).length, r.asistenciaBaja);
   assert.ok(filtrarInforme(filas, { curso: '4° B' }).every((f) => f.curso === '4° B'));
   assert.equal(filtrarInforme(filas).length, filas.length);
+});
+
+// ---------- Sugerencias de IA (cliente falso: no hay red ni tokens en las pruebas) ----------
+
+const clienteQue = (sugerencias) => async () => ({ sugerencias });
+const clienteCaido = async () => { throw new Error('El servicio de IA no responde.'); };
+
+test('IA: las sugerencias quedan pendientes y no se ven en el estudiante', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  const res = await S.solicitarSugerenciasIA(docente, almacen, { cursoId: 'cur-4a' },
+    clienteQue([{ estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Matemática bajo 4,0: practicar multiplicación.' }]));
+
+  assert.equal(res.estado, 'ok');
+  assert.equal(res.creadas, 1);
+  const rec = almacen.filtrar('recomendaciones', (r) => r.estudianteId === benjamin.id && r.origen === 'ia')[0];
+  assert.equal(rec.estado, 'pendiente_revision');
+  // El estudiante no puede tocarla ni verla como aprobada.
+  assert.throws(() => S.marcarRecomendacion(benjamin, almacen, rec.id, 'vista'), PermisoDenegadoError);
+});
+
+test('IA: un docente aprueba una sugerencia y solo entonces queda visible', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.solicitarSugerenciasIA(docente, almacen, {},
+    clienteQue([{ estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Practicar.' }]));
+  const rec = almacen.filtrar('recomendaciones', (r) => r.origen === 'ia')[0];
+
+  const aprobada = S.revisarSugerenciaIA(docente, almacen, rec.id, 'aprobar');
+  assert.equal(aprobada.estado, 'sugerida');
+  assert.equal(aprobada.revisadaPor, 'usr-docente');
+  assert.throws(() => S.revisarSugerenciaIA(docente, almacen, rec.id, 'descartar'), ValidationError); // ya revisada
+});
+
+test('IA: un docente puede descartar una sugerencia', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.solicitarSugerenciasIA(docente, almacen, {},
+    clienteQue([{ estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Practicar.' }]));
+  const rec = almacen.filtrar('recomendaciones', (r) => r.origen === 'ia')[0];
+  assert.equal(S.revisarSugerenciaIA(docente, almacen, rec.id, 'descartar').estado, 'descartada');
+});
+
+test('IA: la IA nunca aprueba nada por sí sola', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.solicitarSugerenciasIA(docente, almacen, {},
+    clienteQue([{ estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Practicar.', estado: 'sugerida' }]));
+  const recs = almacen.filtrar('recomendaciones', (r) => r.origen === 'ia');
+  assert.equal(recs.length, 1);
+  assert.equal(recs[0].estado, 'pendiente_revision'); // el campo "estado" de la respuesta se ignora
+});
+
+test('IA: el docente no revisa sugerencias de estudiantes fuera de su alcance', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const rural = usuarioDe(almacen, 'usr-docente-rural');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.solicitarSugerenciasIA(docente, almacen, {},
+    clienteQue([{ estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Practicar.' }]));
+  const rec = almacen.filtrar('recomendaciones', (r) => r.origen === 'ia')[0];
+  assert.throws(() => S.revisarSugerenciaIA(rural, almacen, rec.id, 'aprobar'), PermisoDenegadoError);
+  // Ni siquiera puede pedir sugerencias para un curso que no es suyo.
+  await assert.rejects(S.solicitarSugerenciasIA(rural, almacen, { cursoId: 'cur-4a' }, clienteQue([])), ValidationError);
+});
+
+test('IA: si el servicio falla, se usan las reglas aprobadas y el resultado lo dice', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const res = await S.solicitarSugerenciasIA(docente, almacen, { cursoId: 'cur-4a' }, clienteCaido);
+  assert.equal(res.estado, 'respaldo');
+  assert.match(res.motivo, /no responde/);
+  assert.ok(res.reglas >= 1, 'se generan recomendaciones por reglas');
+  assert.equal(almacen.filtrar('recomendaciones', (r) => r.origen === 'ia').length, 0);
+});
+
+test('IA: recursos o estudiantes inventados por la respuesta se descartan', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  const res = await S.solicitarSugerenciasIA(docente, almacen, {}, clienteQue([
+    { estudianteId: benjamin.id, recursoId: 'rec-inventado', motivo: 'Esto no existe.' },
+    { estudianteId: 'usr-fantasma', recursoId: 'rec-3', motivo: 'Tampoco.' },
+    { estudianteId: benjamin.id, recursoId: 'rec-3', motivo: '' },
+    { estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Válida.' },
+    { estudianteId: benjamin.id, recursoId: 'rec-3', motivo: 'Duplicada.' },
+  ]));
+  assert.equal(res.creadas, 1);
+  assert.equal(res.descartadas, 4);
+});
+
+test('IA: el payload hacia el servicio no contiene nombres ni datos de contacto', async () => {
+  const almacen = await crearAlmacen();
+  const datos = construirPayloadIA({
+    estudiantes: almacen.todos('usuarios').filter((u) => u.rol === 'estudiante'),
+    resultados: almacen.todos('resultados'),
+    recursos: almacen.todos('recursos'),
+  });
+  const texto = JSON.stringify(datos);
+  assert.equal(texto.includes('Benjamín'), false);
+  assert.equal(texto.includes('@edured.cl'), false);
+  assert.equal(texto.includes('4° A'), false);
+  assert.ok(datos.estudiantes.every((e) => Object.keys(e).join() === 'id,notas'), 'solo id y notas');
+  assert.ok(datos.recursos.every((r) => Object.keys(r).join() === 'id,asignaturaId,tipo'), 'solo campos necesarios');
+});
+
+test('IA: validarRespuestaIA acepta solo lo que cumple las reglas', () => {
+  const r = validarRespuestaIA({ sugerencias: [{ estudianteId: 'a', recursoId: 'x', motivo: 'ok' }] },
+    { estudiantesPermitidos: new Set(['a']), recursosPermitidos: new Set(['x']) });
+  assert.equal(r.validas.length, 1);
+  assert.deepEqual(validarRespuestaIA(null, { estudiantesPermitidos: new Set(), recursosPermitidos: new Set() }).validas, []);
+});
+
+// ---------- Planes de mejora con IA (cliente falso) ----------
+
+const planFalso = (estudianteId, extra = {}) => ({
+  estudianteId,
+  pasos: [{ asignaturaId: 'asg-mat', titulo: 'Repasar multiplicación', descripcion: 'Practica la tabla del 3 y del 4.', recursoId: 'rec-3', ...extra }],
+});
+const clientePlanes = (planes) => async () => ({ planes });
+
+test('planes: la IA crea borradores que la estudiante no ve', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  const res = await S.generarPlanesIA(docente, almacen, { cursoId: 'cur-4a' }, clientePlanes([planFalso(benjamin.id)]));
+  assert.equal(res.estado, 'ok');
+  assert.equal(res.creados, 1);
+  const plan = almacen.todos('planes')[0];
+  assert.equal(plan.estado, 'borrador');
+  assert.equal(S.planesDeEstudiante(benjamin, almacen).length, 0, 'un borrador no llega a la estudiante');
+});
+
+test('planes: solo un docente aprueba; al aprobar, la estudiante lo ve', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.generarPlanesIA(docente, almacen, {}, clientePlanes([planFalso(benjamin.id)]));
+  const plan = almacen.todos('planes')[0];
+
+  assert.throws(() => S.revisarPlan(usuarioDe(almacen, 'usr-est-ana'), almacen, plan.id, 'aprobar'), PermisoDenegadoError);
+  const aprobado = S.revisarPlan(docente, almacen, plan.id, 'aprobar');
+  assert.equal(aprobado.estado, 'aprobado');
+  assert.equal(S.planesDeEstudiante(benjamin, almacen).length, 1);
+  assert.throws(() => S.revisarPlan(docente, almacen, plan.id, 'descartar'), ValidationError); // ya revisado
+});
+
+test('planes: un docente puede descartar un borrador y la estudiante no lo ve', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.generarPlanesIA(docente, almacen, {}, clientePlanes([planFalso(benjamin.id)]));
+  const plan = almacen.todos('planes')[0];
+  assert.equal(S.revisarPlan(docente, almacen, plan.id, 'descartar').estado, 'descartado');
+  assert.equal(S.planesDeEstudiante(benjamin, almacen).length, 0);
+});
+
+test('planes: la IA no aprueba nada por sí sola ni elige estados', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.generarPlanesIA(docente, almacen, {}, clientePlanes([{ ...planFalso(benjamin.id), estado: 'aprobado', aprobadoPor: 'ia' }]));
+  assert.equal(almacen.todos('planes')[0].estado, 'borrador');
+});
+
+test('planes: pasos inventados, de asignaturas sin apoyo o con recurso inexistente se descartan', () => {
+  const validos = validarRespuestaPlanes({ planes: [
+    { estudianteId: 'e1', pasos: [
+      { asignaturaId: 'asg-mat', titulo: 'Bien', descripcion: 'Un paso correcto.', recursoId: 'rec-3' },
+      { asignaturaId: 'asg-his', titulo: 'Sin apoyo', descripcion: 'Asignatura sin nota baja.', recursoId: null },
+      { asignaturaId: 'asg-mat', titulo: 'Recurso raro', descripcion: 'Recurso que no existe.', recursoId: 'rec-x' },
+      { asignaturaId: 'asg-mat', titulo: 'Vacío', descripcion: '', recursoId: null },
+    ] },
+    { estudianteId: 'otra', pasos: [{ asignaturaId: 'asg-mat', titulo: 'Ajena', descripcion: 'De otra estudiante.', recursoId: null }] },
+  ] }, {
+    estudiantesPermitidos: new Set(['e1']),
+    asignaturasPermitidas: new Map([['e1', new Set(['asg-mat'])]]),
+    recursosPermitidos: new Set(['rec-3']),
+  });
+  assert.equal(validos.planes.length, 1);
+  assert.equal(validos.planes[0].pasos.length, 1);
+  assert.equal(validos.planes[0].pasos[0].titulo, 'Bien');
+  assert.equal(validos.descartados, 1);
+});
+
+test('planes: como máximo un plan nuevo por estudiante cada siete días', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await S.generarPlanesIA(docente, almacen, {}, clientePlanes([planFalso(benjamin.id)]));
+  const segunda = await S.generarPlanesIA(docente, almacen, {}, clientePlanes([planFalso(benjamin.id)]));
+  assert.equal(segunda.omitidos >= 1, true);
+  assert.equal(almacen.todos('planes').filter((p) => p.estudianteId === benjamin.id).length, 1);
+});
+
+test('planes: si la IA no responde, no hay borradores y se avisa', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const res = await S.generarPlanesIA(docente, almacen, {}, async () => { throw new Error('sin respuesta'); });
+  assert.equal(res.estado, 'respaldo');
+  assert.equal(almacen.todos('planes').length, 0);
+});
+
+test('planes: el docente solo genera y revisa dentro de su alcance; la apoderada no ve planes', async () => {
+  const almacen = await crearAlmacen();
+  const rural = usuarioDe(almacen, 'usr-docente-rural');
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const benjamin = usuarioDe(almacen, 'usr-est-benjamin');
+  await assert.rejects(S.generarPlanesIA(rural, almacen, { cursoId: 'cur-4a' }, clientePlanes([])), ValidationError);
+  await S.generarPlanesIA(docente, almacen, {}, clientePlanes([planFalso(benjamin.id)]));
+  const plan = almacen.todos('planes')[0];
+  assert.throws(() => S.revisarPlan(rural, almacen, plan.id, 'aprobar'), PermisoDenegadoError);
+  S.revisarPlan(docente, almacen, plan.id, 'aprobar');
+  assert.equal(S.planesDeEstudiante(usuarioDe(almacen, 'usr-apoderada-ana'), almacen).length, 0);
+});
+
+test('planes: el payload hacia la IA no contiene nombres y solo las asignaturas bajo 4,0', async () => {
+  const almacen = await crearAlmacen();
+  const datos = construirPayloadPlanes({
+    estudiantes: almacen.todos('usuarios').filter((u) => u.rol === 'estudiante'),
+    resultados: almacen.todos('resultados'),
+    recursos: almacen.todos('recursos'),
+  });
+  const texto = JSON.stringify(datos);
+  assert.equal(texto.includes('Benjamín'), false);
+  assert.equal(texto.includes('@edured.cl'), false);
+  assert.ok(datos.estudiantes.every((e) => e.notas.every((n) => n.nota < 4)), 'solo notas bajo 4,0');
+});
+
+test('reglas: una recomendación descartada no impide proponerla de nuevo', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const ana = usuarioDe(almacen, 'usr-est-ana');
+  const [primera] = S.generarRecomendaciones(docente, almacen, ana.id);
+  assert.equal(S.generarRecomendaciones(docente, almacen, ana.id).length, 0, 'mientras esté vigente, no se repite');
+  S.marcarRecomendacion(ana, almacen, primera.id, 'descartada');
+  const nueva = S.generarRecomendaciones(docente, almacen, ana.id);
+  assert.equal(nueva.length, 1, 'tras descartarla, el docente puede proponerla otra vez');
+});
+
+test('rechazo: exige un motivo y lo deja registrado para quien propuso el recurso', async () => {
+  const almacen = await crearAlmacen();
+  const rural = usuarioDe(almacen, 'usr-docente-rural');
+  const urbano = usuarioDe(almacen, 'usr-docente');
+  // rec-4 fue propuesto por la docente rural: ella no puede rechazarlo.
+  assert.throws(() => S.rechazarRecurso(rural, almacen, 'rec-4', 'Motivo suficiente.'), PermisoDenegadoError);
+  assert.throws(() => S.rechazarRecurso(urbano, almacen, 'rec-4', ''), ValidationError);
+  assert.throws(() => S.rechazarRecurso(urbano, almacen, 'rec-4', 'corto'), ValidationError);
+  assert.equal(almacen.buscar('recursos', 'rec-4').estado, 'pendiente', 'sin motivo nada cambia');
+
+  const rechazado = S.rechazarRecurso(urbano, almacen, 'rec-4', '  El contenido no indica fuentes.  ');
+  assert.equal(rechazado.estado, 'rechazado');
+  assert.equal(rechazado.motivoRechazo, 'El contenido no indica fuentes.');
+  assert.equal(rechazado.aprobadoPor, 'usr-docente');
+});
+
+test('rechazo: un recurso rechazado sin motivo no se puede guardar', () => {
+  assert.throws(() => new Recurso({
+    titulo: 'Guía', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-len',
+    contenido: 'Texto', estado: 'rechazado', motivoRechazo: '',
+  }), ValidationError);
+});
+
+test('planes: los estudiantes se envían por lotes para que cada respuesta quepa en el límite', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const alcance = estudiantesVisibles(docente, almacen).filter((e) => e.cursoIds.includes('cur-4a'));
+  const elegibles = construirPayloadPlanes({
+    estudiantes: alcance, resultados: almacen.todos('resultados'), recursos: almacen.todos('recursos'),
+  }).estudiantes.length;
+  assert.ok(elegibles > 5, 'el curso tiene más de un lote de estudiantes con apoyo');
+
+  const tamanos = [];
+  const cliente = async ({ estudiantes }) => { tamanos.push(estudiantes.length); return { planes: [] }; };
+  const res = await S.generarPlanesIA(docente, almacen, { cursoId: 'cur-4a' }, cliente);
+  assert.equal(res.estado, 'ok');
+  assert.ok(tamanos.every((n) => n <= 5), 'ningún lote supera 5 estudiantes');
+  assert.equal(tamanos.reduce((a, b) => a + b, 0), elegibles, 'cada estudiante elegible entra en un lote');
+  assert.equal(tamanos.length, Math.ceil(elegibles / 5));
 });

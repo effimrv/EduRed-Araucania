@@ -6,6 +6,8 @@ import { construirInforme, aCSV, filtrarInforme, resumenInforme, UMBRAL_ASISTENC
 import * as S from '../domain/servicios.js';
 import { ultimasNotas } from '../domain/rules.js';
 import { Resultado } from '../domain/models.js';
+import { ESTADO_PENDIENTE, ORIGEN_IA } from '../domain/ia.js';
+import { ESTADO_BORRADOR } from '../domain/planes.js';
 import { badge, descargar, encabezado, esc, estadoRecurso, formatearFecha, kpi, tabla, vacio } from './componentes.js';
 
 export const NIVELES = ['4° básico'];
@@ -14,6 +16,11 @@ export const NIVELES = ['4° básico'];
 
 export function nombreDe(almacen, id) {
   return almacen.buscar('usuarios', id)?.nombre ?? 'Sin nombre';
+}
+
+// Nombre corto para tablas angostas (la cuadrícula de notas).
+function asignaturaCorta(nombre) {
+  return nombre.replace('Historia, geografía y ciencias sociales', 'Historia y Cs. Sociales');
 }
 
 function asignaturaDe(almacen, id) {
@@ -53,7 +60,15 @@ function asistenciaDe(almacen, estudianteId) {
 }
 
 function formatoNota(n) {
-  return n === null ? '—' : n.toFixed(1).replace('.', ',');
+  return n === null || n === undefined ? '—' : n.toFixed(1).replace('.', ',');
+}
+
+// Color de las notas, igual en todas las vistas: 6,0 o más verde; de 4,0 a 5,9 azul; menos de 4,0 rojo.
+export function badgeNota(nota) {
+  if (nota === null || nota === undefined) return '—';
+  const valor = Math.round(nota * 10) / 10;
+  const variante = valor >= 6 ? 'ok' : valor >= LIMITE_RIESGO ? 'primario' : 'peligro';
+  return badge(formatoNota(valor), variante);
 }
 
 function actividadReciente(almacen, usuario, visibles, limite = 6) {
@@ -65,7 +80,17 @@ function actividadReciente(almacen, usuario, visibles, limite = 6) {
     }
     items.push({ fecha: r.creadoEn, texto: `Recurso "${r.titulo}" · ${r.estado}` });
   });
-  almacen.todos('tutorias').forEach((t) => items.push({ fecha: t.creadoEn, texto: `Tutoría "${t.titulo}" programada` }));
+  // Estudiante y apoderada: solo tutorías de los cursos de su alcance.
+  const cursosDelAlcance = usuario.rol === 'estudiante' ? usuario.cursoIds
+    : usuario.rol === 'apoderado' ? visibles.flatMap((e) => e.cursoIds)
+    : null;
+  almacen.todos('tutorias').filter((t) => !cursosDelAlcance || cursosDelAlcance.includes(t.cursoId)).forEach((t) => {
+    const curso = almacen.buscar('cursos', t.cursoId)?.nombre;
+    items.push({
+      fecha: t.inicio,
+      texto: `Tutoría "${t.titulo}"${curso ? ` · ${curso}` : ''} ${Date.parse(t.inicio) < Date.now() ? 'realizada' : 'programada'}`,
+    });
+  });
   almacen.todos('recomendaciones')
     .filter((r) => ids.has(r.estudianteId))
     .forEach((r) => items.push({ fecha: r.creadoEn, texto: `Recomendación para ${nombreDe(almacen, r.estudianteId)}` }));
@@ -83,9 +108,12 @@ function listaActividad(items) {
 
 function proximasTutorias(almacen, usuario, limite = 3) {
   const ahora = Date.now();
+  const cursosDelAlcance = usuario.rol === 'apoderado'
+    ? estudiantesVisibles(usuario, almacen).flatMap((e) => e.cursoIds)
+    : usuario.cursoIds;
   return almacen.todos('tutorias')
     .filter((t) => Date.parse(t.inicio) >= ahora)
-    .filter((t) => (usuario.rol === 'estudiante' ? usuario.cursoIds.includes(t.cursoId) : true))
+    .filter((t) => (usuario.rol === 'estudiante' || usuario.rol === 'apoderado' ? cursosDelAlcance.includes(t.cursoId) : true))
     .sort((a, b) => a.inicio.localeCompare(b.inicio))
     .slice(0, limite);
 }
@@ -105,8 +133,8 @@ function filasNotas(notas) {
   if (notas.length === 0) return vacio('Todavía no hay notas registradas.');
   return notas.map((n) => `
     <div class="fila-simple">
-      <span>${esc(n.asignatura)} <small class="suave">periodo ${esc(n.periodo)}</small></span>
-      <span class="badge ${n.nota < LIMITE_RIESGO ? 'peligro' : 'ok'}">${formatoNota(n.nota)}</span>
+      <span>${esc(asignaturaCorta(n.asignatura))}</span>
+      ${badgeNota(n.nota)}
     </div>`).join('');
 }
 
@@ -150,12 +178,16 @@ function inicioEstudiante(ctx) {
       ${kpi('Recursos disponibles', recursos.filter((r) => r.estado === 'aprobado').length)}
     </section>
     <section class="grid dos" style="margin-top:var(--gutter)">
-      <div class="tarjeta"><h2>Mis notas</h2>${filasNotas(notas)}</div>
+      <div class="tarjeta"><h2>Mis notas</h2><p class="suave">Periodo 2026-1</p>${filasNotas(notas)}</div>
       <div class="tarjeta"><h2>Recomendado para ti</h2>${recs.length
-        ? recs.map((r) => `<div class="fila-simple"><span>${esc(recursos.find((x) => x.id === r.recursoId)?.titulo ?? 'Recurso')}</span><span class="badge alerta">sugerida</span></div>`).join('')
+        ? recs.map((r) => `<div class="fila-simple">
+              <div><strong>${esc(recursos.find((x) => x.id === r.recursoId)?.titulo ?? 'Recurso')}</strong>
+              <div class="suave">${esc(r.motivo)}</div></div>
+              ${r.origen === ORIGEN_IA ? badge('Con IA · revisada', 'primario') : badge('Por reglas')}
+            </div>`).join('')
         : vacio('No tienes recomendaciones por ahora. ¡Buen trabajo!')}</div>
       <div class="tarjeta"><h2>Próximas tutorías</h2>${bloqueTutorias(almacen, usuario)}</div>
-      <div class="tarjeta"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, [usuario]))}</div>
+      <div class="tarjeta ancho-completo"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, [usuario]))}</div>
     </section>`;
 }
 
@@ -174,7 +206,7 @@ function inicioApoderado(ctx) {
           ${kpi('Promedio', formatoNota(prom))}
           ${kpi('Asistencia', asist === null ? '—' : asist + '%')}
         </div>
-        <h3>Notas</h3>${filasNotas(notas)}
+        <h3>Notas</h3><p class="suave">Periodo 2026-1</p>${filasNotas(notas)}
       </div>`;
   }).join('');
   return `
@@ -182,7 +214,7 @@ function inicioApoderado(ctx) {
     <section class="grid dos">${tarjetas || vacio('No hay estudiantes asociados a tu cuenta.')}</section>
     <section class="grid dos" style="margin-top:var(--gutter)">
       <div class="tarjeta"><h2>Próximas tutorías</h2>${bloqueTutorias(almacen, usuario)}</div>
-      <div class="tarjeta"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, hijos))}</div>
+      <div class="tarjeta ancho-completo"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, hijos))}</div>
     </section>`;
 }
 
@@ -207,10 +239,10 @@ function inicioDocente(ctx) {
         ? pendientes.map((r) => `<div class="fila-simple"><span>${esc(r.titulo)}</span>${badge(r.tipo)}</div>`).join('')
         : vacio('No hay recursos esperando aprobación.')}</div>
       <div class="tarjeta"><h2>Estudiantes que necesitan apoyo</h2>${enRiesgo.length
-        ? enRiesgo.map((x) => `<div class="fila-simple"><span>${esc(x.e.nombre)}</span><span class="badge peligro">${formatoNota(x.prom)}</span></div>`).join('')
+        ? enRiesgo.map((x) => `<div class="fila-simple"><span>${esc(x.e.nombre)}</span>${badgeNota(x.prom)}</div>`).join('')
         : vacio('Ningún estudiante está bajo el umbral.')}</div>
       <div class="tarjeta"><h2>Próximas tutorías</h2>${bloqueTutorias(almacen, usuario)}</div>
-      <div class="tarjeta"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, visibles))}</div>
+      <div class="tarjeta ancho-completo"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, visibles))}</div>
     </section>`;
 }
 
@@ -240,13 +272,13 @@ function inicioDirectivo(ctx) {
     </section>
     <section class="grid dos" style="margin-top:var(--gutter)">
       <div class="tarjeta"><h2>Rendimiento por asignatura</h2>${porAsignatura.length
-        ? porAsignatura.map((x) => `<div class="fila-simple"><span>${esc(x.nombre)}</span><span class="badge ${x.prom < LIMITE_RIESGO ? 'peligro' : 'ok'}">${formatoNota(x.prom)}</span></div>`).join('')
+        ? porAsignatura.map((x) => `<div class="fila-simple"><span>${esc(x.nombre)}</span>${badgeNota(x.prom)}</div>`).join('')
         : vacio('Todavía no hay notas.')}</div>
       <div class="tarjeta"><h2>Próximas tutorías</h2>${bloqueTutorias(almacen, usuario)}</div>
       <div class="tarjeta"><h2>Estudiantes que necesitan apoyo</h2>${enRiesgo.length
-        ? enRiesgo.map((e) => `<div class="fila-simple"><span>${esc(e.nombre)}</span><span class="badge peligro">${formatoNota(promedioDe(notasDe(almacen, e.id)))}</span></div>`).join('')
+        ? enRiesgo.map((e) => `<div class="fila-simple"><span>${esc(e.nombre)}</span>${badgeNota(promedioDe(notasDe(almacen, e.id)))}</div>`).join('')
         : vacio('Ningún estudiante está bajo el umbral.')}</div>
-      <div class="tarjeta"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, visibles))}</div>
+      <div class="tarjeta ancho-completo"><h2>Actividad reciente</h2>${listaActividad(actividadReciente(almacen, usuario, visibles))}</div>
     </section>`;
 }
 
@@ -315,6 +347,7 @@ export function vistaBiblioteca(ctx) {
         <div class="meta">${badge(etiquetaTipo(r.tipo))} ${enLinea ? estadoRecurso(r.estado) : ''} ${guardado ? badge('En este equipo', 'ok') : ''} ${pendientesDeEnvio.has(r.id) ? badge('Pendiente de enviar', 'alerta') : ''}</div>
         <h3>${esc(r.titulo)}</h3>
         <small>${esc(asignaturaDe(almacen, r.asignaturaId))} · ${esc(r.nivel)} · ${formatoKb(r.tamanoKb)}</small>
+        ${r.estado === 'rechazado' && r.motivoRechazo ? `<p class="motivo-rechazo"><strong>Motivo del rechazo:</strong> ${esc(r.motivoRechazo)}</p>` : ''}
         <div class="acciones">
           <button class="primario" data-action="abrirRecurso" data-id="${esc(r.id)}">Abrir</button>
           ${puedeRevisar ? `
@@ -403,6 +436,8 @@ export function vistaTutorias(ctx) {
     const inscritos = inscripciones.filter((i) => i.tutoriaId === t.id);
     const yoInscrito = inscritos.some((i) => i.estudianteId === usuario.id);
     const cupoLleno = inscritos.length >= t.cupos;
+    const miAsistencia = usuario.rol === 'estudiante' ? asistencias.find((a) => a.tutoriaId === t.id && a.estudianteId === usuario.id) : null;
+    const asistioBadge = miAsistencia ? (miAsistencia.presente ? badge('Asististe', 'ok') : badge('No asististe', 'peligro')) : '';
     const aunNoComienza = Date.parse(t.inicio) > Date.now();
     let accion = '';
     if (usuario.rol === 'estudiante' && !yoInscrito) {
@@ -413,7 +448,7 @@ export function vistaTutorias(ctx) {
     const asistenciaDocente = usuario.rol === 'docente' && t.docenteId === usuario.id ? panelAsistencia(t, inscritos, asistencias, almacen) : '';
     return `
       <article class="tarjeta">
-        <div class="meta">${badge(asignaturaDe(almacen, t.asignaturaId), 'primario')} ${yoInscrito ? badge('Inscrito', 'ok') : ''}</div>
+        <div class="meta">${badge(asignaturaDe(almacen, t.asignaturaId), 'primario')} ${yoInscrito ? badge('Inscrito', 'ok') : ''} ${asistioBadge}</div>
         <h3 style="margin-top:.5rem">${esc(t.titulo)}</h3>
         <small>${esc(formatearFecha(t.inicio))} · ${inscritos.length}/${t.cupos} cupos · ${esc(nombreDe(almacen, t.docenteId))}</small>
         <div class="acciones" style="margin-top:.6rem">${accion}</div>
@@ -457,8 +492,44 @@ function panelAsistencia(tutoria, inscritos, asistencias, almacen) {
 
 // ---------- Seguimiento ----------
 
+// Vista personal: el estudiante ve su propio avance; la apoderada, el de cada hijo o hija.
+function bloqueSeguimientoPersonal(almacen, e, titulo) {
+  const notas = [...ultimasNotas(almacen.todos('resultados'), e.id).values()]
+    .sort((a, b) => asignaturaDe(almacen, a.asignaturaId).localeCompare(asignaturaDe(almacen, b.asignaturaId), 'es'));
+  const asist = almacen.filtrar('asistencias', (a) => a.estudianteId === e.id);
+  const presentes = asist.filter((a) => a.presente).length;
+  const pct = asist.length ? Math.round((presentes / asist.length) * 100) : null;
+  const prom = promedioDe(notas.map((n) => ({ nota: n.nota })));
+  return `
+    <section class="tarjeta" style="margin-bottom:var(--gutter)">
+      <h2>${esc(titulo)}</h2>
+      <div class="grid kpis" style="margin:.75rem 0">
+        ${kpi('Promedio', formatoNota(prom))}
+        ${kpi('Asistencia a sesiones', pct === null ? '—' : `${pct}%`)}
+        ${kpi('Sesiones a las que asistió', asist.length ? `${presentes} de ${asist.length}` : '—')}
+      </div>
+      ${tabla([
+        { titulo: 'Asignatura', valor: (n) => esc(asignaturaDe(almacen, n.asignaturaId)) },
+        { titulo: 'Periodo', valor: (n) => esc(n.periodo) },
+        { titulo: 'Nota', valor: (n) => badgeNota(n.nota) },
+        { titulo: 'Situación', valor: (n) => n.nota < LIMITE_RIESGO ? badge('Necesita apoyo', 'alerta') : badge('Al día', 'ok') },
+      ], notas)}
+    </section>`;
+}
+
 export function vistaSeguimiento(ctx) {
   const { usuario, almacen, filtros } = ctx;
+  if (usuario.rol === 'estudiante' || usuario.rol === 'apoderado') {
+    const personas = estudiantesVisibles(usuario, almacen);
+    const encabezadoPersonal = usuario.rol === 'estudiante'
+      ? encabezado('Mi seguimiento', 'Tus notas por asignatura y tu asistencia a las sesiones de apoyo.')
+      : encabezado('Seguimiento académico', 'Notas por asignatura y asistencia a las sesiones de apoyo de tu hijo o hija.');
+    return `
+      ${encabezadoPersonal}
+      ${personas.length
+        ? personas.map((e) => bloqueSeguimientoPersonal(almacen, e, usuario.rol === 'estudiante' ? 'Mis notas' : `Notas de ${e.nombre}`)).join('')
+        : vacio('No hay estudiantes asociados a tu cuenta.')}`;
+  }
   const visibles = estudiantesVisibles(usuario, almacen);
   const resultados = almacen.todos('resultados');
   const asistencias = almacen.todos('asistencias');
@@ -469,9 +540,6 @@ export function vistaSeguimiento(ctx) {
   const mostrados = filtros.cursoId ? visibles.filter((e) => e.cursoIds.includes(filtros.cursoId)) : visibles;
   const puedeFiltrarCurso = usuario.rol === 'docente' || usuario.rol === 'directivo';
 
-  const notasEditables = resultados
-    .filter((r) => visibles.some((e) => e.id === r.estudianteId))
-    .map((r) => ({ value: r.id, label: `${nombreDe(almacen, r.estudianteId)} · ${asignaturaDe(almacen, r.asignaturaId)} · ${r.periodo} · nota ${formatoNota(r.nota)}` }));
   const puedeVerHistorial = puede(usuario, PERMISOS.SEGUIMIENTO_CURSO) || puede(usuario, PERMISOS.SEGUIMIENTO_ESTABLECIMIENTO);
 
   const filas = mostrados.map((e) => {
@@ -493,14 +561,41 @@ export function vistaSeguimiento(ctx) {
       </form>
     </details>` : '';
 
-  const formCorreccion = puede(usuario, PERMISOS.SEGUIMIENTO_CURSO) && notasEditables.length ? `
-    <details class="tarjeta" style="margin-bottom:var(--gutter)">
+  // Corrección en dos pasos: primero la estudiante (buscando por nombre, con filtro de curso), después su nota.
+  const cursosConAlumnos = cursos.filter((c) => visibles.some((e) => e.cursoIds.includes(c.id)));
+  const cursoCorr = cursosConAlumnos.some((c) => c.id === filtros.cursoCorreccion) ? filtros.cursoCorreccion : '';
+  const candidatos = visibles.filter((e) => !cursoCorr || e.cursoIds.includes(cursoCorr));
+  const elegida = candidatos.find((e) => e.nombre === filtros.estudianteCorreccion) ?? null;
+  const notasDeElegida = elegida
+    ? resultados.filter((r) => r.estudianteId === elegida.id)
+      .map((r) => ({ value: r.id, label: `${asignaturaDe(almacen, r.asignaturaId)} · ${r.periodo} · nota ${formatoNota(r.nota)}` }))
+    : [];
+  const formCorreccion = puede(usuario, PERMISOS.SEGUIMIENTO_CURSO) && visibles.length ? `
+    <details class="tarjeta" style="margin-bottom:var(--gutter)" ${filtros.estudianteCorreccion || filtros.cursoCorreccion ? 'open' : ''}>
       <summary><strong>Corregir una nota</strong> <span class="suave">(queda registrada en el historial)</span></summary>
+      <div class="grid dos" style="margin-top:1rem">
+        <label>Curso
+          <select data-filtro="cursoCorreccion">
+            ${opciones([{ value: '', label: 'Todos los cursos' }, ...cursosConAlumnos.map((c) => ({ value: c.id, label: c.nombre }))], cursoCorr)}
+          </select>
+        </label>
+        <label>Estudiante
+          <input data-filtro="estudianteCorreccion" list="lista-estudiantes-correccion" autocomplete="off"
+            value="${esc(elegida ? elegida.nombre : '')}" placeholder="Escribe el nombre…">
+        </label>
+        <datalist id="lista-estudiantes-correccion">
+          ${candidatos.map((e) => `<option value="${esc(e.nombre)}"></option>`).join('')}
+        </datalist>
+      </div>
       <form data-form="corregirResultado" class="grid dos" style="margin-top:1rem">
-        <label class="ancho-completo">Nota a corregir<select name="resultadoId">${opciones(notasEditables)}</select></label>
-        <label>Nueva nota (1,0 a 7,0)<input name="nota" type="number" step="0.1" min="1" max="7" required></label>
-        <label>Motivo<input name="motivo" required maxlength="160"></label>
-        <div class="acciones" style="align-self:end"><button class="primario" type="submit">Guardar corrección</button></div>
+        <label>Asignatura y nota actual
+          <select name="resultadoId" ${elegida ? '' : 'disabled'}>
+            ${elegida ? opciones(notasDeElegida) : opciones([{ value: '', label: 'Primero elige una estudiante' }])}
+          </select>
+        </label>
+        <label>Nueva nota (1,0 a 7,0)<input name="nota" type="number" step="0.1" min="1" max="7" required ${elegida ? '' : 'disabled'}></label>
+        <label class="ancho-completo">Motivo<input name="motivo" required maxlength="160" ${elegida ? '' : 'disabled'}></label>
+        <div class="acciones" style="align-self:end"><button class="primario" type="submit" ${elegida ? '' : 'disabled'}>Guardar corrección</button></div>
       </form>
     </details>` : '';
 
@@ -512,7 +607,7 @@ export function vistaSeguimiento(ctx) {
         { titulo: 'Fecha', valor: (h) => esc(formatearFecha(h.creadoEn)) },
         { titulo: 'Estudiante', valor: (h) => esc(nombreDe(almacen, h.estudianteId)) },
         { titulo: 'Asignatura', valor: (h) => `${esc(asignaturaDe(almacen, h.asignaturaId))} <small class="suave">${esc(h.periodo)}</small>` },
-        { titulo: 'Cambio', valor: (h) => `${formatoNota(h.notaAnterior)} → <strong>${formatoNota(h.notaNueva)}</strong>` },
+        { titulo: 'Cambio', valor: (h) => `${badgeNota(h.notaAnterior)} → ${badgeNota(h.notaNueva)}` },
         { titulo: 'Motivo', valor: (h) => esc(h.motivo) },
         { titulo: 'Corregido por', valor: (h) => esc(nombreDe(almacen, h.corregidoPor)) },
       ], historial)}
@@ -528,12 +623,25 @@ export function vistaSeguimiento(ctx) {
       </div>` : ''}
     ${formNota}
     ${formCorreccion}
+    <div class="tabla-alta tabla-seguimiento">
     ${tabla([
       { titulo: 'Estudiante', valor: (f) => `<strong>${esc(f.e.nombre)}</strong>` },
       { titulo: 'Curso', valor: (f) => esc(f.curso) },
-      { titulo: 'Notas', valor: (f) => f.notas.length ? f.notas.map((n) => `${esc(asignaturaDe(almacen, n.asignaturaId))}: <strong class="${n.nota < LIMITE_RIESGO ? 'badge peligro' : ''}">${formatoNota(n.nota)}</strong>`).join('<br>') : '<span class="suave">Sin notas</span>' },
+      { titulo: 'Promedio', valor: (f) => badgeNota(promedioDe(f.notas.map((n) => ({ nota: n.nota })))) },
+      { titulo: 'Bajo 4,0', valor: (f) => {
+        const bajo = f.notas.filter((n) => n.nota < LIMITE_RIESGO).length;
+        return bajo ? badge(`${bajo} ${bajo === 1 ? 'asignatura' : 'asignaturas'}`, 'peligro') : '<span class="suave">Ninguna</span>';
+      } },
       { titulo: 'Asistencia', valor: (f) => f.pct === null ? '—' : `${f.pct}%` },
+      { titulo: 'Notas', valor: (f) => f.notas.length ? `
+          <details class="notas-detalle">
+            <summary>Ver ${f.notas.length} asignaturas</summary>
+            <div class="notas-grid">
+              ${f.notas.map((n) => `<div class="nota-item"><span>${esc(asignaturaCorta(asignaturaDe(almacen, n.asignaturaId)))}</span>${badgeNota(n.nota)}</div>`).join('')}
+            </div>
+          </details>` : '<span class="suave">Sin notas</span>' },
     ], filas)}
+    </div>
     ${bloqueHistorial}`;
 }
 
@@ -546,27 +654,23 @@ export function vistaRecomendaciones(ctx) {
   const cursoElegido = cursos.some((c) => c.id === filtros.cursoRecomendaciones) ? filtros.cursoRecomendaciones : '';
   const mostrados = cursoElegido ? visibles.filter((e) => e.cursoIds.includes(cursoElegido)) : visibles;
   const idsMostrados = new Set(mostrados.map((e) => e.id));
-  const recs = almacen.todos('recomendaciones').filter((r) => idsMostrados.has(r.estudianteId));
+  // Las sugerencias de IA sin aprobar nunca se muestran al estudiante; el docente las revisa aparte.
+  const recs = almacen.todos('recomendaciones')
+    .filter((r) => idsMostrados.has(r.estudianteId) && r.estado !== ESTADO_PENDIENTE);
+  const pendientesIA = almacen.todos('recomendaciones')
+    .filter((r) => r.estado === ESTADO_PENDIENTE && idsMostrados.has(r.estudianteId));
   const reglas = almacen.todos('reglas');
   const recursos = almacen.todos('recursos');
   const asignaturas = almacen.todos('asignaturas');
   const esDocente = usuario.rol === 'docente';
 
-  const recTarjeta = (r) => {
-    const recurso = recursos.find((x) => x.id === r.recursoId);
-    const acciones = usuario.rol === 'estudiante' ? `
-      <div class="acciones">
-        <button data-action="marcarRecomendacion" data-id="${esc(r.id)}" data-estado="vista">Marcar como vista</button>
-        <button class="fantasma" data-action="marcarRecomendacion" data-id="${esc(r.id)}" data-estado="descartada">Descartar</button>
-      </div>` : '';
-    return `
-      <article class="tarjeta">
-        <div class="meta">${badge(r.estado, r.estado === 'sugerida' ? 'alerta' : 'ok')}</div>
-        <h3 style="margin-top:.4rem">${esc(recurso?.titulo ?? 'Recurso')}</h3>
-        <small>${esc(nombreDe(almacen, r.estudianteId))} · ${esc(r.motivo)}</small>
-        ${acciones}
-      </article>`;
-  };
+  const etiquetaEstado = { sugerida: 'Sugerida', vista: 'Vista', descartada: 'Descartada' };
+  const estadoElegido = filtros.estadoRecomendacion || 'sugerida';
+  const nombreRecurso = (id) => recursos.find((x) => x.id === id)?.titulo ?? 'Recurso';
+  const listaRecs = recs
+    .filter((r) => estadoElegido === 'todas' || r.estado === estadoElegido)
+    .map((r) => ({ r, nombre: nombreDe(almacen, r.estudianteId), recurso: nombreRecurso(r.recursoId) }))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es') || a.recurso.localeCompare(b.recurso, 'es'));
 
   const selectorCurso = cursos.length > 1 ? `
     <label>Curso
@@ -586,11 +690,81 @@ export function vistaRecomendaciones(ctx) {
         </label>
         <button class="primario" type="submit" ${mostrados.length ? '' : 'disabled'}>Generar para este estudiante</button>
       </form>
-      <div class="acciones" style="margin-top:.75rem">
-        <button data-action="generarRecomendacionesCurso" data-curso="${esc(cursoElegido)}" ${mostrados.length ? '' : 'disabled'}>
-          Generar para los ${mostrados.length} estudiantes mostrados
+      <div class="generar-lote">
+        <span class="suave">¿Empezar un periodo nuevo? Revisa las reglas de todo el grupo de una vez.</span>
+        <button class="secundario" data-action="generarRecomendacionesCurso" data-curso="${esc(cursoElegido)}" ${mostrados.length ? '' : 'disabled'}>
+          Generar para todo el grupo (${mostrados.length})
         </button>
       </div>
+    </section>` : '';
+
+  const ia = ctx.ia ?? { disponible: false, motivo: 'Estado de la IA desconocido.' };
+  const sinConexion = !almacen.estaEnLinea();
+  const enCurso = Boolean(ia.enCurso);
+  const puedePedir = ia.disponible && !sinConexion && mostrados.length > 0 && !enCurso;
+  const iaNoLista = !ia.disponible || sinConexion;
+  const avisoIA = iaNoLista ? `<div class="aviso" role="status">${esc(sinConexion
+    ? 'Sin conexión: la IA no está disponible. Usa las recomendaciones por reglas.'
+    : `IA no disponible. ${ia.motivo} Usa las recomendaciones por reglas.`)}</div>` : '';
+  const filasIA = pendientesIA.map((r) => ({ r, recurso: recursos.find((x) => x.id === r.recursoId) }));
+  const tablaIA = pendientesIA.length ? `
+      <p class="suave">${pendientesIA.length} ${pendientesIA.length === 1 ? 'sugerencia' : 'sugerencias'} por revisar.</p>
+      <div class="tabla-alta">
+        ${tabla([
+          { titulo: 'Estudiante', valor: (f) => `<strong>${esc(nombreDe(almacen, f.r.estudianteId))}</strong>` },
+          { titulo: 'Recurso', valor: (f) => esc(f.recurso?.titulo ?? 'Recurso') },
+          { titulo: 'Motivo', valor: (f) => `<small class="suave">${esc(f.r.motivo)}</small>` },
+          { titulo: 'Decisión', valor: (f) => `<div class="tabla-acciones">
+              <button class="primario" data-action="revisarSugerenciaIA" data-id="${esc(f.r.id)}" data-decision="aprobar">Aprobar</button>
+              <button class="fantasma peligro" data-action="revisarSugerenciaIA" data-id="${esc(f.r.id)}" data-decision="descartar">Descartar</button>
+            </div>` },
+        ], filasIA)}
+      </div>` : vacio('No hay sugerencias de IA por revisar.');
+
+  const bloqueIA = esDocente ? `
+    <section class="tarjeta" style="margin-bottom:var(--gutter)">
+      <h2>Sugerencias de IA</h2>
+      <p class="suave">La IA recibe notas anonimizadas, nunca nombres. Ninguna sugerencia llega al estudiante sin que un docente la apruebe.</p>
+      ${avisoIA}
+      <div class="acciones">
+        <button class="primario" data-action="pedirSugerenciasIA" data-curso="${esc(cursoElegido)}" ${puedePedir ? '' : 'disabled'}>${enCurso ? 'Consultando a la IA…' : 'Pedir sugerencias de IA'}</button>
+      </div>
+      <h3 class="titulo-seccion" style="margin-top:1rem">Por revisar</h3>
+      ${tablaIA}
+    </section>` : '';
+
+  const planesBorrador = almacen.todos('planes')
+    .filter((pl) => pl.estado === ESTADO_BORRADOR && idsMostrados.has(pl.estudianteId));
+  const filasPlanes = planesBorrador.map((pl) => ({ pl, nombre: nombreDe(almacen, pl.estudianteId) }));
+  const bloquePlanes = esDocente ? `
+    <section class="tarjeta" style="margin-bottom:var(--gutter)">
+      <h2>Planes de mejora (IA)</h2>
+      <p class="suave">Un plan semanal por estudiante, con pasos para sus asignaturas bajo 4,0. Lo revisas antes de que la estudiante lo vea. Como máximo un plan nuevo por estudiante cada 7 días.</p>
+      <div class="acciones">
+        <button class="primario" data-action="generarPlanesIA" data-curso="${esc(cursoElegido)}" ${puedePedir ? '' : 'disabled'}>Generar planes de mejora</button>
+      </div>
+      <h3 class="titulo-seccion" style="margin-top:1rem">Por revisar (${planesBorrador.length})</h3>
+      ${planesBorrador.length ? `
+        <div class="tabla-alta">
+          ${tabla([
+            { titulo: 'Estudiante', valor: (f) => `<strong>${esc(f.nombre)}</strong>` },
+            { titulo: 'Pasos', valor: (f) => `
+                <details class="notas-detalle">
+                  <summary>Ver ${f.pl.pasos.length} ${f.pl.pasos.length === 1 ? 'paso' : 'pasos'}</summary>
+                  <ol class="plan-pasos">
+                    ${f.pl.pasos.map((paso) => `<li>
+                      <strong>${esc(paso.titulo)}</strong> <span class="suave">· ${esc(asignaturaCorta(asignaturaDe(almacen, paso.asignaturaId)))}</span>
+                      <div>${esc(paso.descripcion)}</div>
+                      ${paso.recursoId ? `<small class="suave">Recurso: ${esc(recursos.find((x) => x.id === paso.recursoId)?.titulo ?? '')}</small>` : ''}
+                    </li>`).join('')}
+                  </ol>
+                </details>` },
+            { titulo: 'Decisión', valor: (f) => `<div class="tabla-acciones">
+                <button class="primario" data-action="revisarPlan" data-id="${esc(f.pl.id)}" data-decision="aprobar">Aprobar</button>
+                <button class="fantasma peligro" data-action="revisarPlan" data-id="${esc(f.pl.id)}" data-decision="descartar">Descartar</button>
+              </div>` },
+          ], filasPlanes)}
+        </div>` : vacio('No hay planes por revisar.')}
     </section>` : '';
 
   const bloqueReglas = esDocente ? `
@@ -615,22 +789,152 @@ export function vistaRecomendaciones(ctx) {
     </section>` : '';
 
   return `
-    ${encabezado('Recomendaciones por reglas', 'Sugerencias de recursos según el desempeño, con reglas aprobadas por docentes.')}
+    ${encabezado('Recomendaciones por reglas', usuario.rol === 'estudiante'
+      ? 'Recursos que te sugerimos según tus notas. Puedes marcarlos como vistos o descartarlos.'
+      : 'Sugerencias de recursos según el desempeño, con reglas aprobadas por docentes.')}
     ${generar}
+    ${bloqueIA}
+    ${bloquePlanes}
     ${bloqueReglas}
     <h2 class="titulo-seccion">Recomendaciones${cursoElegido ? ` · ${esc(cursos.find((c) => c.id === cursoElegido).nombre)}` : ''}</h2>
-    <section class="grid dos">${recs.length ? recs.map(recTarjeta).join('') : vacio('Todavía no hay recomendaciones.')}</section>`;
+    <div class="barra-busqueda filtros-informe">
+      <label>Mostrar
+        <select data-filtro="estadoRecomendacion">
+          ${opciones([
+            { value: 'sugerida', label: 'Sugeridas (por revisar)' },
+            { value: 'vista', label: 'Vistas' },
+            { value: 'descartada', label: 'Descartadas' },
+            { value: 'todas', label: 'Todas' },
+          ], estadoElegido)}
+        </select>
+      </label>
+      <p class="suave filtros-conteo">Mostrando ${listaRecs.length} de ${recs.length}</p>
+    </div>
+    ${listaRecs.length === 0 && usuario.rol === 'estudiante'
+      ? vacio('No tienes recomendaciones por ahora. ¡Buen trabajo!')
+      : `<div class="tabla-alta tabla-recs">
+      ${tabla([
+        { titulo: 'Estudiante', valor: (f) => `<strong>${esc(f.nombre)}</strong>` },
+        { titulo: 'Recurso', valor: (f) => esc(f.recurso) },
+        { titulo: 'Motivo', valor: (f) => `<small class="suave">${esc(f.r.motivo)}</small>` },
+        { titulo: 'Origen', valor: (f) => {
+          if (usuario.rol === 'estudiante') {
+            return f.r.origen === ORIGEN_IA ? badge('Con IA · revisada por tu docente', 'primario') : badge('Por reglas');
+          }
+          return f.r.origen === ORIGEN_IA ? badge('IA', 'primario') : badge('Regla');
+        } },
+        { titulo: 'Estado', valor: (f) => badge(etiquetaEstado[f.r.estado] ?? f.r.estado, f.r.estado === 'sugerida' ? 'alerta' : (f.r.estado === 'vista' ? 'ok' : '')) },
+        ...(usuario.rol === 'docente' ? [{
+          titulo: 'Acción',
+          valor: (f) => f.r.estado === 'descartada' ? '' : `<div class="tabla-acciones">
+            <button class="fantasma peligro" data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="descartada">Descartar</button>
+          </div>`,
+        }] : []),
+        ...(usuario.rol === 'estudiante' ? [{
+          titulo: 'Acción',
+          valor: (f) => f.r.estado === 'descartada' ? '' : `<div class="tabla-acciones">
+            <button data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="vista">${f.r.estado === 'vista' ? 'Vista' : 'Marcar como vista'}</button>
+            <button class="fantasma peligro" data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="descartada">Descartar</button>
+          </div>`,
+        }] : []),
+      ], listaRecs)}
+    </div>`}`;
 }
 
 // ---------- Informes ----------
 
+// Lo que ve una estudiante (o su apoderada) en su informe. Las sugerencias de IA aparecen aquí
+// solo después de que un docente las aprueba.
+function bloqueInformePersonal(almacen, usuario, e, filaResumen) {
+  const notas = [...ultimasNotas(almacen.todos('resultados'), e.id).values()]
+    .sort((a, b) => asignaturaDe(almacen, a.asignaturaId).localeCompare(asignaturaDe(almacen, b.asignaturaId), 'es'));
+  const asist = almacen.filtrar('asistencias', (a) => a.estudianteId === e.id);
+  const presentes = asist.filter((a) => a.presente).length;
+  const recs = almacen.filtrar('recomendaciones', (r) => r.estudianteId === e.id
+    && r.estado !== ESTADO_PENDIENTE && r.estado !== 'descartada');
+  const recursos = almacen.todos('recursos');
+  const proximas = almacen.todos('tutorias')
+    .filter((t) => e.cursoIds.includes(t.cursoId) && Date.parse(t.inicio) >= Date.now())
+    .sort((a, b) => a.inicio.localeCompare(b.inicio))
+    .slice(0, 3);
+  const enRiesgo = notas.filter((n) => n.nota < LIMITE_RIESGO);
+
+  return `
+    <section class="tarjeta" style="margin-bottom:var(--gutter)">
+      <h2>${esc(filaResumen.estudiante)}</h2>
+      <p class="suave">${esc(filaResumen.curso)} · periodo 2026-1</p>
+      <div class="grid kpis" style="margin:.75rem 0">
+        ${kpi('Promedio', formatoNota(filaResumen.promedio))}
+        ${kpi('Asistencia a sesiones', pct(filaResumen.asistencia))}
+        ${kpi('Sesiones asistidas', asist.length ? `${presentes} de ${asist.length}` : '—')}
+        ${kpi('Asignaturas por mejorar', enRiesgo.length)}
+      </div>
+      <div class="grid dos">
+        <div>
+          <h3>Notas por asignatura</h3>
+          ${notas.length ? notas.map((n) => `
+            <div class="fila-simple">
+              <span>${esc(asignaturaCorta(asignaturaDe(almacen, n.asignaturaId)))}</span>
+              ${badgeNota(n.nota)}
+            </div>`).join('') : vacio('Todavía no hay notas registradas.')}
+        </div>
+        <div>
+          <h3>Recomendaciones para ${usuario.rol === 'estudiante' ? 'ti' : 'este estudiante'}</h3>
+          ${recs.length ? recs.map((r) => `
+            <div class="fila-simple">
+              <div>
+                <strong>${esc(recursos.find((x) => x.id === r.recursoId)?.titulo ?? 'Recurso')}</strong>
+                <div class="suave">${esc(r.motivo)}</div>
+              </div>
+              ${r.origen === ORIGEN_IA ? badge('Con IA · revisada por el docente', 'primario') : badge('Por reglas')}
+            </div>`).join('') : vacio('Por ahora no hay recomendaciones.')}
+          <p class="suave" style="margin-top:.75rem">Las sugerencias con IA se muestran solo después de que el docente las revisa y aprueba.</p>
+        </div>
+      </div>
+      ${usuario.rol === 'estudiante' && e.id === usuario.id ? S.planesDeEstudiante(usuario, almacen).map((pl) => `
+        <h3 style="margin-top:1rem">Mi plan de mejora · ${esc(pl.periodo)}</h3>
+        <ol class="plan-pasos">
+          ${pl.pasos.map((paso) => `<li>
+            <strong>${esc(paso.titulo)}</strong> <span class="suave">· ${esc(asignaturaCorta(asignaturaDe(almacen, paso.asignaturaId)))}</span>
+            <div>${esc(paso.descripcion)}</div>
+            ${paso.recursoId ? `<small class="suave">Recurso: ${esc(recursos.find((x) => x.id === paso.recursoId)?.titulo ?? '')}</small>` : ''}
+          </li>`).join('')}
+        </ol>`).join('') : ''}
+      <h3 style="margin-top:1rem">Próximas tutorías</h3>
+      ${proximas.length ? proximas.map((t) => `
+        <div class="fila-simple">
+          <div><strong>${esc(t.titulo)}</strong><div class="suave">${esc(asignaturaDe(almacen, t.asignaturaId))} · ${esc(formatearFecha(t.inicio))}</div></div>
+        </div>`).join('') : vacio('No hay tutorías próximas para este curso.')}
+    </section>`;
+}
+
+function vistaInformePersonal(ctx) {
+  const { usuario, almacen } = ctx;
+  const filas = construirInforme(usuario, almacen);
+  const personas = estudiantesVisibles(usuario, almacen);
+  const titulo = usuario.rol === 'estudiante' ? 'Mi informe' : 'Informe de tu hijo o hija';
+  const subtitulo = usuario.rol === 'estudiante'
+    ? 'Tus notas, asistencia, recomendaciones y próximas tutorías. Puedes descargarlo como CSV.'
+    : 'Notas, asistencia, recomendaciones y próximas tutorías. Puedes descargarlo como CSV.';
+  return `
+    ${encabezado(titulo, subtitulo, `<button class="primario" data-action="descargarInforme">Descargar CSV</button>`)}
+    ${personas.map((e, i) => bloqueInformePersonal(almacen, usuario, e, filas[i])).join('') || vacio('No hay información para mostrar.')}`;
+}
+
+function pct(v) {
+  return v === null || v === undefined ? '—' : `${v}%`;
+}
+
 export function vistaInformes(ctx) {
   const { usuario, almacen, filtros } = ctx;
+  if (usuario.rol === 'estudiante' || usuario.rol === 'apoderado') return vistaInformePersonal(ctx);
   const todas = construirInforme(usuario, almacen);
   const cursos = [...new Set(todas.map((f) => f.curso))].filter((c) => c !== '—').sort();
   const curso = cursos.includes(filtros.cursoInforme) ? filtros.cursoInforme : '';
   const alerta = filtros.alertaInforme ?? '';
-  const filas = filtrarInforme(todas, { curso, alerta });
+  // Ordenado por curso y luego por nombre, para que cada curso quede en un bloque.
+  const filas = filtrarInforme(todas, { curso, alerta })
+    .sort((a, b) => a.curso.localeCompare(b.curso, 'es') || a.estudiante.localeCompare(b.estudiante, 'es'));
   const r = resumenInforme(todas);
   const pct = (v) => (v === null ? '—' : `${v}%`);
   const nota = (v) => formatoNota(v);
@@ -644,18 +948,23 @@ export function vistaInformes(ctx) {
     </section>`;
 
   const barra = `
-    <div class="barra-busqueda" style="margin-top:var(--gutter)">
+    <div class="barra-busqueda filtros-informe" style="margin-top:var(--gutter)">
       ${cursos.length > 1 ? `
-        <select data-filtro="cursoInforme" aria-label="Filtrar por curso">
-          ${opciones([{ value: '', label: 'Todos los cursos' }, ...cursos.map((c) => ({ value: c, label: c }))], curso)}
-        </select>` : ''}
-      <select data-filtro="alertaInforme" aria-label="Filtrar por alerta">
-        ${opciones([
-          { value: '', label: 'Todos los estudiantes' },
-          { value: 'riesgo', label: `En riesgo (${r.enRiesgo})` },
-          { value: 'asistencia', label: `Asistencia baja (${r.asistenciaBaja})` },
-        ], alerta)}
-      </select>
+        <label>Curso
+          <select data-filtro="cursoInforme">
+            ${opciones([{ value: '', label: 'Todos los cursos' }, ...cursos.map((c) => ({ value: c, label: c }))], curso)}
+          </select>
+        </label>` : ''}
+      <label>Mostrar
+        <select data-filtro="alertaInforme">
+          ${opciones([
+            { value: '', label: 'Todos los estudiantes' },
+            { value: 'riesgo', label: `Solo en riesgo (${r.enRiesgo})` },
+            { value: 'asistencia', label: `Solo asistencia baja (${r.asistenciaBaja})` },
+          ], alerta)}
+        </select>
+      </label>
+      <p class="suave filtros-conteo">Mostrando ${filas.length} de ${todas.length} estudiantes</p>
     </div>`;
 
   return `
@@ -667,7 +976,7 @@ export function vistaInformes(ctx) {
       ${tabla([
         { titulo: 'Estudiante', valor: (f) => `<strong>${esc(f.estudiante)}</strong>` },
         { titulo: 'Curso', valor: (f) => esc(f.curso) },
-        { titulo: 'Promedio', valor: (f) => f.promedio === null ? '—' : badge(nota(f.promedio), f.promedio < Resultado.APROBACION ? 'peligro' : 'ok') },
+        { titulo: 'Promedio', valor: (f) => f.promedio === null ? '—' : badgeNota(f.promedio) },
         { titulo: 'Asistencia', valor: (f) => f.asistencia === null ? '—' : badge(pct(f.asistencia), f.asistencia < UMBRAL_ASISTENCIA ? 'alerta' : 'ok') },
         { titulo: 'Recomendaciones', valor: (f) => f.recomendacionesSugeridas ? badge(String(f.recomendacionesSugeridas), 'alerta') : '0' },
       ], filas)}

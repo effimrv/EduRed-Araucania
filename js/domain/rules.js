@@ -25,8 +25,9 @@ export function evaluarReglas({ estudiante, reglas, resultados, recomendaciones 
     const resultado = notas.get(regla.asignaturaId);
     if (!resultado || resultado.nota >= regla.umbral) return;
 
+    // Una recomendación descartada no bloquea otra: el docente puede volver a proponerla.
     const yaExiste = recomendaciones.some(
-      (rec) => rec.estudianteId === estudiante.id && rec.reglaId === regla.id,
+      (rec) => rec.estudianteId === estudiante.id && rec.reglaId === regla.id && rec.estado !== 'descartada',
     );
     if (yaExiste) return;
 

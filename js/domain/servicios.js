@@ -4,6 +4,13 @@ import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } fr
 import { derivarHash, generarSalt } from '../core/auth.js';
 import { ValidationError } from './models.js';
 import { evaluarReglas } from './rules.js';
+import {
+  construirPayloadIA, validarRespuestaIA, ESTADO_PENDIENTE, ORIGEN_IA,
+} from './ia.js';
+import {
+  construirPayloadPlanes, validarRespuestaPlanes, DIAS_ENTRE_PLANES, ESTUDIANTES_POR_LOTE,
+  ESTADO_BORRADOR, ESTADO_APROBADO, ESTADO_DESCARTADO,
+} from './planes.js';
 
 // ---------- Cuenta ----------
 
@@ -44,7 +51,22 @@ function revisarRecurso(usuario, almacen, recursoId, nuevoEstado) {
 }
 
 export const aprobarRecurso = (usuario, almacen, recursoId) => revisarRecurso(usuario, almacen, recursoId, 'aprobado');
-export const rechazarRecurso = (usuario, almacen, recursoId) => revisarRecurso(usuario, almacen, recursoId, 'rechazado');
+
+export const LARGO_MINIMO_MOTIVO_RECHAZO = 10;
+
+// El rechazo exige un motivo: quien propuso el recurso debe saber por qué.
+export function rechazarRecurso(usuario, almacen, recursoId, motivo) {
+  exigir(usuario, PERMISOS.BIBLIOTECA_APROBAR);
+  const texto = String(motivo ?? '').trim();
+  if (texto.length < LARGO_MINIMO_MOTIVO_RECHAZO) {
+    throw new ValidationError(`Escribe el motivo del rechazo (al menos ${LARGO_MINIMO_MOTIVO_RECHAZO} caracteres).`);
+  }
+  const recurso = almacen.buscar('recursos', recursoId);
+  if (!recurso) throw new ValidationError('Recurso no encontrado.');
+  if (recurso.estado !== 'pendiente') throw new ValidationError('Solo se revisan recursos pendientes.');
+  if (recurso.creadoPor === usuario.id) throw new PermisoDenegadoError('Nadie revisa su propio recurso.');
+  return almacen.actualizar('recursos', recursoId, { estado: 'rechazado', aprobadoPor: usuario.id, motivoRechazo: texto });
+}
 
 // ---------- Tutorías y asistencia ----------
 
@@ -193,6 +215,7 @@ export function generarRecomendaciones(usuario, almacen, estudianteId) {
 export function marcarRecomendacion(usuario, almacen, recomendacionId, estado) {
   const rec = almacen.buscar('recomendaciones', recomendacionId);
   if (!rec) throw new ValidationError('Recomendación no encontrada.');
+  if (rec.estado === ESTADO_PENDIENTE) throw new PermisoDenegadoError('Esta sugerencia aún no fue aprobada por un docente.');
   // El estudiante gestiona las suyas; el docente, las de sus estudiantes a cargo.
   const esPropia = rec.estudianteId === usuario.id;
   const esDeSuAlcance = puede(usuario, PERMISOS.SEGUIMIENTO_CURSO)
@@ -202,4 +225,147 @@ export function marcarRecomendacion(usuario, almacen, recomendacionId, estado) {
   }
   if (!['sugerida', 'vista', 'descartada'].includes(estado)) throw new ValidationError('Estado inválido.');
   return almacen.actualizar('recomendaciones', recomendacionId, { estado });
+}
+
+// ---------- Sugerencias de IA ----------
+// La IA solo propone. Cada sugerencia queda "pendiente_revision" hasta que un docente de su alcance la aprueba o la descarta.
+// Si el servicio de IA falla o no hay conexión, se usan las reglas aprobadas como respaldo.
+
+function alcanceDelDocente(usuario, almacen, cursoId) {
+  return estudiantesVisibles(usuario, almacen).filter((e) => !cursoId || e.cursoIds.includes(cursoId));
+}
+
+// clienteIA({ usuarioId, estudiantes, recursos }) → { sugerencias: [{ estudianteId, recursoId, motivo }] }
+export async function solicitarSugerenciasIA(usuario, almacen, { cursoId = '' } = {}, clienteIA) {
+  exigir(usuario, PERMISOS.REGLAS_GESTIONAR);
+  const alcance = alcanceDelDocente(usuario, almacen, cursoId);
+  if (alcance.length === 0) throw new ValidationError('No hay estudiantes en ese curso dentro de tu alcance.');
+
+  const payload = construirPayloadIA({
+    estudiantes: alcance,
+    resultados: almacen.todos('resultados'),
+    recursos: almacen.todos('recursos'),
+  });
+  if (payload.estudiantes.length === 0) return { estado: 'sin_necesidad', creadas: 0, descartadas: 0 };
+
+  let respuesta;
+  try {
+    respuesta = await clienteIA({ usuarioId: usuario.id, ...payload });
+  } catch (error) {
+    // Respaldo: las reglas aprobadas siguen funcionando sin la IA.
+    const reglas = alcance.reduce((n, e) => n + generarRecomendaciones(usuario, almacen, e.id).length, 0);
+    return { estado: 'respaldo', motivo: error.message, reglas, creadas: 0, descartadas: 0 };
+  }
+
+  const { validas, descartadas } = validarRespuestaIA(respuesta, {
+    estudiantesPermitidos: new Set(payload.estudiantes.map((e) => e.id)),
+    recursosPermitidos: new Set(payload.recursos.map((r) => r.id)),
+  });
+
+  const existentes = almacen.todos('recomendaciones');
+  let creadas = 0;
+  validas.forEach((s) => {
+    const yaExiste = existentes.some((r) => r.estudianteId === s.estudianteId && r.recursoId === s.recursoId && r.estado !== 'descartada');
+    if (yaExiste) return;
+    almacen.insertar('recomendaciones', {
+      estudianteId: s.estudianteId, recursoId: s.recursoId, motivo: s.motivo,
+      origen: ORIGEN_IA, estado: ESTADO_PENDIENTE,
+    });
+    creadas += 1;
+  });
+  return { estado: 'ok', creadas, descartadas: descartadas + (validas.length - creadas) };
+}
+
+// Un docente aprueba (pasa a "sugerida", visible para el estudiante) o descarta una sugerencia de IA.
+export function revisarSugerenciaIA(usuario, almacen, recomendacionId, decision) {
+  exigir(usuario, PERMISOS.REGLAS_GESTIONAR);
+  const rec = almacen.buscar('recomendaciones', recomendacionId);
+  if (!rec || rec.origen !== ORIGEN_IA) throw new ValidationError('Sugerencia no encontrada.');
+  if (rec.estado !== ESTADO_PENDIENTE) throw new ValidationError('La sugerencia ya fue revisada.');
+  if (!alcanceDelDocente(usuario, almacen).some((e) => e.id === rec.estudianteId)) {
+    throw new PermisoDenegadoError('Estudiante fuera de tu alcance.');
+  }
+  if (!['aprobar', 'descartar'].includes(decision)) throw new ValidationError('Decisión inválida.');
+  const estado = decision === 'aprobar' ? 'sugerida' : 'descartada';
+  return almacen.actualizar('recomendaciones', recomendacionId, { estado, revisadaPor: usuario.id });
+}
+
+// ---------- Planes de mejora con IA ----------
+// Un plan nace como borrador. Solo un docente de su alcance lo aprueba: recién entonces la estudiante lo ve.
+
+// clienteIA({ usuarioId, estudiantes, recursos }) → { planes: [{ estudianteId, pasos: [...] }] }
+export async function generarPlanesIA(usuario, almacen, { cursoId = '' } = {}, clienteIA) {
+  exigir(usuario, PERMISOS.REGLAS_GESTIONAR);
+  const alcance = alcanceDelDocente(usuario, almacen, cursoId);
+  if (alcance.length === 0) throw new ValidationError('No hay estudiantes en ese curso dentro de tu alcance.');
+
+  // Frecuencia: como máximo un plan nuevo por estudiante cada DIAS_ENTRE_PLANES días.
+  const ahora = Date.now();
+  const limite = DIAS_ENTRE_PLANES * 24 * 60 * 60 * 1000;
+  const recientes = new Set(almacen.todos('planes')
+    .filter((p) => ahora - Date.parse(p.creadoEn) < limite)
+    .map((p) => p.estudianteId));
+  const elegibles = alcance.filter((e) => !recientes.has(e.id));
+  const omitidos = alcance.length - elegibles.length;
+
+  const payload = construirPayloadPlanes({
+    estudiantes: elegibles,
+    resultados: almacen.todos('resultados'),
+    recursos: almacen.todos('recursos'),
+  });
+  if (payload.estudiantes.length === 0) return { estado: 'sin_necesidad', creados: 0, omitidos, descartados: 0 };
+
+  // Se envían por lotes: una sola respuesta con muchos planes se corta por el límite de tokens.
+  const lotes = [];
+  for (let i = 0; i < payload.estudiantes.length; i += ESTUDIANTES_POR_LOTE) {
+    lotes.push(payload.estudiantes.slice(i, i + ESTUDIANTES_POR_LOTE));
+  }
+  let creados = 0;
+  let descartados = 0;
+  let fallidos = 0;
+  let motivo = '';
+  for (const lote of lotes) {
+    let respuesta;
+    try {
+      respuesta = await clienteIA({ usuarioId: usuario.id, estudiantes: lote, recursos: payload.recursos });
+    } catch (error) {
+      fallidos += 1;
+      motivo = error.message;
+      continue;
+    }
+    const resultado = validarRespuestaPlanes(respuesta, {
+      estudiantesPermitidos: new Set(lote.map((e) => e.id)),
+      asignaturasPermitidas: new Map(lote.map((e) => [e.id, new Set(e.notas.map((n) => n.asignaturaId))])),
+      recursosPermitidos: new Set(payload.recursos.map((r) => r.id)),
+    });
+    descartados += resultado.descartados;
+    resultado.planes.forEach((plan) => {
+      almacen.insertar('planes', {
+        estudianteId: plan.estudianteId, periodo: '2026-1', origen: 'ia', estado: ESTADO_BORRADOR, pasos: plan.pasos,
+      });
+      creados += 1;
+    });
+  }
+  // Si ningún lote respondió, no hay borradores: las recomendaciones por reglas siguen disponibles.
+  if (fallidos === lotes.length) return { estado: 'respaldo', motivo, creados: 0, omitidos, descartados: 0 };
+  return { estado: 'ok', creados, omitidos, descartados, fallidos };
+}
+
+export function revisarPlan(usuario, almacen, planId, decision) {
+  exigir(usuario, PERMISOS.REGLAS_GESTIONAR);
+  const plan = almacen.buscar('planes', planId);
+  if (!plan) throw new ValidationError('Plan no encontrado.');
+  if (plan.estado !== ESTADO_BORRADOR) throw new ValidationError('El plan ya fue revisado.');
+  if (!alcanceDelDocente(usuario, almacen).some((e) => e.id === plan.estudianteId)) {
+    throw new PermisoDenegadoError('Estudiante fuera de tu alcance.');
+  }
+  if (!['aprobar', 'descartar'].includes(decision)) throw new ValidationError('Decisión inválida.');
+  const estado = decision === 'aprobar' ? ESTADO_APROBADO : ESTADO_DESCARTADO;
+  return almacen.actualizar('planes', planId, { estado, revisadoPor: usuario.id });
+}
+
+// Solo la estudiante ve sus planes, y solo los aprobados. Apoderado y docentes no acceden por esta vía.
+export function planesDeEstudiante(usuario, almacen) {
+  if (usuario.rol !== 'estudiante') return [];
+  return almacen.filtrar('planes', (p) => p.estudianteId === usuario.id && p.estado === ESTADO_APROBADO);
 }

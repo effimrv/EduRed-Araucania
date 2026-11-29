@@ -28,6 +28,40 @@ Cuentas de demostración (contraseña `demo1234`):
 
 Para probar el modo sin conexión, usa el botón **Simular sin conexión** en la parte superior: las escrituras quedan en cola y se envían al presionar **Sincronizar** o al volver la conexión.
 
+## Recomendaciones con IA (solo prototipo local)
+
+La IA propone recursos para estudiantes con notas bajo 4,0. Nunca decide sola: cada sugerencia queda **pendiente** hasta que un docente de su alcance la aprueba o la descarta. Si el servicio falla o no hay conexión, se usan las recomendaciones por reglas y la app lo avisa.
+
+**Configurar en este equipo** (una sola vez):
+
+1. Copia `.env.example` a `.env` y completa:
+   - `ANTHROPIC_API_KEY`: tu clave de API.
+   - `IA_SECRETO_SEUDONIMOS`: un texto de 32 caracteres o más (por ejemplo, `openssl rand -hex 32`).
+   - `IA_MODELO` (opcional): por defecto `claude-haiku-5-5`.
+2. Ejecuta `npm start`. Si falta algo, la consola lo indica y la app muestra el aviso en Recomendaciones.
+
+**Cómo funciona y qué no sale de este equipo**
+- El navegador nunca recibe la clave. Llama solo a `/api/...` en el mismo origen, por eso la política de contenido (CSP) no cambia.
+- El servidor local envía al modelo solo un **seudónimo** por estudiante (HMAC-SHA256 con `IA_SECRETO_SEUDONIMOS`), notas, periodo, asignatura y los ids de recursos aprobados. Sin nombres, correos, cursos ni establecimiento.
+- La respuesta se valida dos veces: el servidor descarta recursos o seudónimos inventados, y el dominio descarta lo que no cumple las reglas antes de guardarlo.
+- Cada llamada queda en `logs/ia-auditoria.jsonl` (fecha, usuario que la pidió, cantidades, estado, tokens). No guarda nombres, notas ni texto de las sugerencias.
+- El proxy solo acepta peticiones desde este equipo y escucha únicamente en `127.0.0.1`.
+
+**Planes de mejora semanales (IA)**
+
+Para cada estudiante con asignaturas bajo 4,0, la IA redacta hasta tres pasos concretos. Funciona así:
+- El docente pulsa **Generar planes de mejora** en Recomendaciones. Como máximo se crea un plan nuevo por estudiante cada 7 días.
+- El plan queda como **borrador**. Solo el docente puede **aprobarlo** o **descartarlo**.
+- La estudiante ve el plan en **Mi informe** únicamente después de aprobado. La apoderada no tiene acceso a los planes.
+- Al modelo solo le llegan seudónimos, las asignaturas con nota bajo 4,0 y los recursos aprobados. Los pasos que no corresponden a esas asignaturas o que citan recursos inexistentes se descartan.
+
+**Prueba manual con clave real** (no se ejecuta en `npm test`): con `.env` configurado, entra como `docente@edured.cl`, ve a Recomendaciones, elige un curso y pulsa **Pedir sugerencias de IA**. Revisa `logs/ia-auditoria.jsonl`: debe mostrar el estado `ok` y los tokens usados.
+
+**Límites del prototipo**
+- **No desplegar así.** El proxy no tiene sesiones: cualquiera con acceso al equipo podría usar la cuota de la clave. Para producción hace falta un backend con autenticación.
+- Los permisos de la IA se verifican en el dominio, pero el servidor no puede comprobarlos sin datos propios.
+- La seudonimización no es anonimización: quien tenga el secreto puede volver a identificar a los estudiantes. La revisión de la Ley 19.628 la hace un abogado y está pendiente.
+
 ## Requisitos del caso que cubre
 
 | Requisito | Dónde |
@@ -38,7 +72,7 @@ Para probar el modo sin conexión, usa el botón **Simular sin conexión** en la
 | Recomendaciones basadas en reglas y recursos aprobados por docentes | `js/domain/rules.js` |
 | Uso con baja conectividad | `sw.js`, `js/core/sync.js`, `js/core/descargas.js` |
 | Cambio de contraseña | Mi cuenta: exige la clave actual, mínimo 8 caracteres |
-| Datos de menores protegidos | Contraseñas con PBKDF2 y sal; política de contenido (CSP) en `index.html`; CSV que neutraliza fórmulas; sesión que se cierra tras 30 minutos sin actividad (`js/core/sesion.js`); ningún dato sale del navegador en esta versión |
+| Datos de menores protegidos | Contraseñas con PBKDF2 y sal; política de contenido (CSP) en `index.html`; CSV que neutraliza fórmulas; sesión que se cierra tras 30 minutos sin actividad (`js/core/sesion.js`); sin IA activa, ningún dato sale del navegador; con IA, solo seudónimos, notas y recursos (ver sección de IA) |
 
 ## Estructura
 
@@ -68,10 +102,12 @@ js/
     seed.js       datos de demostración y cuentas
 tests/
   dominio.test.js                           pruebas de dominio (node:test)
+  ia-proxy.test.js                          seudonimización, validación y auditoría de la IA (node:test)
   ui/interfaz.test.mjs                      pruebas de interfaz en Chrome (puppeteer-core):
                                             funcionales por rol, técnicas (tiempo y móvil) y de seguridad
   uat/guion-uat.md                          guion de aceptación para docentes (fase 4)
 scripts/          servidor local sin dependencias
+  ia/             proxy de IA del prototipo: seudónimos, validación y auditoría
 ```
 
 Dependencias: `ui` usa `domain` y `core`; `domain` usa `core` y no toca el DOM. Excepción: `core/repository.js` importa las clases de `domain/models.js` para validar al leer y escribir.
