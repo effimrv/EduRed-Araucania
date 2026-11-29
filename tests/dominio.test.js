@@ -675,3 +675,129 @@ test('reglas: una regla sin aprobación no se puede activar ni desactivar', asyn
   // Una regla aprobada sí se puede desactivar.
   assert.equal(S.alternarRegla(docente, almacen, 'reg-1').activa, false);
 });
+
+// ---------- Administración de usuarios (tarea 3.6.2) ----------
+
+const datosEstudiante = (extra = {}) => ({
+  nombre: 'Lucía Pérez', correo: 'lucia.perez@edured.cl', rol: 'estudiante', cursoIds: ['cur-4a'], ...extra,
+});
+
+test('usuarios: el directivo crea una cuenta con contraseña temporal que debe cambiar al ingresar', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const { usuario, passwordTemporal } = await S.crearUsuario(directiva, almacen, datosEstudiante());
+  assert.equal(usuario.establecimientoId, 'est-urbano');
+  assert.equal(usuario.debeCambiarPassword, true);
+  assert.equal(usuario.activo, true);
+  assert.equal(passwordTemporal.length, 10);
+  assert.match(passwordTemporal, /[a-z]/);
+  assert.match(passwordTemporal, /\d/);
+  // La contraseña temporal sirve para ingresar una vez; la guardada nunca es la temporal en claro.
+  assert.equal((await iniciarSesion(almacen, 'lucia.perez@edured.cl', passwordTemporal)).id, usuario.id);
+  assert.notEqual(usuario.passwordHash, passwordTemporal);
+});
+
+test('usuarios: docentes y estudiantes no pueden crear cuentas', async () => {
+  const almacen = await crearAlmacen();
+  await assert.rejects(S.crearUsuario(usuarioDe(almacen, 'usr-docente'), almacen, datosEstudiante()), PermisoDenegadoError);
+  await assert.rejects(S.crearUsuario(usuarioDe(almacen, 'usr-est-ana'), almacen, datosEstudiante()), PermisoDenegadoError);
+  assert.equal(almacen.filtrar('usuarios', (u) => u.correo === 'lucia.perez@edured.cl').length, 0);
+});
+
+test('usuarios: correo único (sin importar mayúsculas), correo válido y rol válido en el servicio', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ correo: 'ANA@edured.cl' })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ correo: 'sin-arroba' })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ rol: 'profesor' })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ nombre: '   ' })), ValidationError);
+});
+
+test('usuarios: un estudiante solo se vincula a un curso de su propio establecimiento', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  // cur-4r es de la escuela rural: la directiva urbana no puede matricular ahí.
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ cursoIds: ['cur-4r'] })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ cursoIds: [] })), ValidationError);
+});
+
+test('usuarios: un apoderado puede tener varios apoderados y solo se vincula con estudiantes de su establecimiento', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const padre = await S.crearUsuario(directiva, almacen, {
+    nombre: 'Jorge Quilodrán', correo: 'jorge.quilodran@edured.cl', rol: 'apoderado', estudianteIds: ['usr-est-ana'],
+  });
+  const apoderados = almacen.filtrar('usuarios', (u) => u.rol === 'apoderado' && u.estudianteIds.includes('usr-est-ana'));
+  assert.equal(apoderados.length, 2, 'madre y padre vinculados a la misma estudiante');
+  assert.deepEqual(estudiantesVisibles(padre.usuario, almacen).map((e) => e.id), ['usr-est-ana']);
+  await assert.rejects(
+    S.crearUsuario(directiva, almacen, { nombre: 'X', correo: 'x@edured.cl', rol: 'apoderado', estudianteIds: ['usr-est-valentina'] }),
+    ValidationError,
+  );
+});
+
+test('usuarios: el docente edita nombre y correo solo de estudiantes de sus cursos', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const editada = S.editarUsuario(docente, almacen, 'usr-est-ana', { nombre: 'Ana María Quilodrán' });
+  assert.equal(editada.nombre, 'Ana María Quilodrán');
+  // Valentina es de la escuela rural: fuera del alcance del docente urbano.
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-est-valentina', { nombre: 'X' }), PermisoDenegadoError);
+  // El docente no edita a otros docentes ni a apoderados.
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-docente-rural', { nombre: 'X' }), PermisoDenegadoError);
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-apoderada-ana', { nombre: 'X' }), PermisoDenegadoError);
+});
+
+test('usuarios: el docente no cambia cursos, roles ni vínculos; solo el directivo', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-est-ana', { cursoIds: ['cur-4b'] }), PermisoDenegadoError);
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-est-ana', { rol: 'docente' }), PermisoDenegadoError);
+  assert.equal(almacen.buscar('usuarios', 'usr-est-ana').cursoIds[0], 'cur-4a', 'sin cambios');
+  // El directivo sí puede cambiar el curso.
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  assert.deepEqual(S.editarUsuario(directiva, almacen, 'usr-est-ana', { cursoIds: ['cur-4b'] }).cursoIds, ['cur-4b']);
+});
+
+test('usuarios: editar valida correo único y nombre no vacío', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  assert.throws(() => S.editarUsuario(directiva, almacen, 'usr-est-ana', { correo: 'benjamin@edured.cl' }), ValidationError);
+  assert.throws(() => S.editarUsuario(directiva, almacen, 'usr-est-ana', { nombre: '  ' }), ValidationError);
+  // Mantener su propio correo no es un duplicado.
+  assert.equal(S.editarUsuario(directiva, almacen, 'usr-est-ana', { correo: 'ana@edured.cl' }).correo, 'ana@edured.cl');
+});
+
+test('usuarios: el directivo da de baja solo de su establecimiento; la cuenta no entra y sus datos se conservan', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  assert.throws(() => S.darDeBajaUsuario(docente, almacen, 'usr-est-ana'), PermisoDenegadoError);
+  assert.throws(() => S.darDeBajaUsuario(directiva, almacen, 'usr-docente-rural'), PermisoDenegadoError);
+  assert.throws(() => S.darDeBajaUsuario(directiva, almacen, 'usr-directiva'), ValidationError, 'no a sí misma');
+
+  const notasAntes = almacen.filtrar('resultados', (r) => r.estudianteId === 'usr-est-ana').length;
+  assert.equal(S.darDeBajaUsuario(directiva, almacen, 'usr-est-ana').activo, false);
+  await assert.rejects(iniciarSesion(almacen, 'ana@edured.cl', 'demo1234'), CredencialesInvalidasError);
+  assert.equal(almacen.filtrar('resultados', (r) => r.estudianteId === 'usr-est-ana').length, notasAntes, 'las notas se conservan');
+  assert.throws(() => S.darDeBajaUsuario(directiva, almacen, 'usr-est-ana'), ValidationError, 'no se da de baja dos veces');
+});
+
+test('usuarios: la contraseña temporal se cambia y el cambio obligatorio se cierra', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const { usuario, passwordTemporal } = await S.crearUsuario(directiva, almacen, datosEstudiante());
+  const cuenta = almacen.buscar('usuarios', usuario.id);
+  await S.cambiarPassword(cuenta, almacen, { actual: passwordTemporal, nueva: 'nueva2026', confirmacion: 'nueva2026' });
+  const despues = almacen.buscar('usuarios', usuario.id);
+  assert.equal(despues.debeCambiarPassword, false);
+  assert.equal((await iniciarSesion(almacen, 'lucia.perez@edured.cl', 'nueva2026')).id, usuario.id);
+});
+
+test('usuarios: la contraseña nueva debe ser fuerte y no contener la parte inicial del correo', async () => {
+  const almacen = await crearAlmacen();
+  const ana = usuarioDe(almacen, 'usr-est-ana');
+  await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'solodeletras', confirmacion: 'solodeletras' }), ValidationError);
+  await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'corta1', confirmacion: 'corta1' }), ValidationError);
+  await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'ana202601', confirmacion: 'ana202601' }), ValidationError);
+});

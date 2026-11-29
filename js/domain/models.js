@@ -54,6 +54,8 @@ export class Usuario extends Entidad {
     this.passwordHash = datos.passwordHash;
     this.salt = datos.salt;
     this.activo = datos.activo ?? true;
+    // Las cuentas nuevas entran con una contraseña temporal: la persona debe cambiarla al ingresar.
+    this.debeCambiarPassword = datos.debeCambiarPassword ?? false;
     this.validar();
   }
 

@@ -11,7 +11,7 @@ import * as S from './domain/servicios.js';
 import { ValidationError } from './domain/models.js';
 import { cargarDemo, CUENTAS_DEMO, PASSWORD_DEMO } from './data/seed.js';
 import { esc, toast, encabezado, avisoCentral, confirmarCentral, pedirMotivoCentral } from './ui/componentes.js';
-import { VISTAS, vistaPermitida, exportarInforme } from './ui/vistas.js';
+import { VISTAS, vistaPermitida, exportarInforme, vistaCambioObligatorio } from './ui/vistas.js';
 
 const SESION = 'edured:sesion';
 const SIMULAR_OFFLINE = 'edured:simularOffline';
@@ -38,6 +38,7 @@ const estado = {
   filtros: {},
   recursoAbierto: null,
   aviso: null,
+  editandoId: null,
   ia: null,
   iaEnCurso: false,
 };
@@ -76,6 +77,7 @@ function ctx() {
     enLinea: almacen.estaEnLinea(),
     recursoAbierto: estado.recursoAbierto,
     ia: { ...estado.ia, enCurso: estado.iaEnCurso },
+    editandoId: estado.editandoId,
   };
 }
 
@@ -180,6 +182,11 @@ function shell(contenidoHtml) {
 function renderRuta() {
   const u = estado.usuario;
   if (!u) return vistaLogin();
+  // Primer ingreso con contraseña temporal: no se entra a la app hasta cambiarla.
+  if (u.debeCambiarPassword) {
+    app.innerHTML = vistaCambioObligatorio({ usuario: u });
+    return;
+  }
   const clave = rutaActual();
   if (!VISTAS[clave] || !vistaPermitida(u, clave)) {
     location.hash = '#/inicio';
@@ -199,6 +206,27 @@ const acciones = {
     document.querySelector('input[name="correo"]').value = correo;
     document.querySelector('input[name="password"]').value = PASSWORD_DEMO;
     document.querySelector('form[data-form="login"] button[type="submit"]').focus();
+  },
+  editarUsuario: ({ id }) => {
+    estado.editandoId = id;
+    renderRuta();
+    document.querySelector('form[data-form="editarUsuario"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  },
+  cancelarEdicionUsuario: () => {
+    estado.editandoId = null;
+    renderRuta();
+  },
+  darDeBajaUsuario: async ({ id }) => {
+    const cuenta = almacen.buscar('usuarios', id);
+    const confirmado = await confirmarCentral(
+      `¿Dar de baja a ${cuenta?.nombre ?? 'esta cuenta'}? Ya no podrá ingresar. Sus notas y registros se conservan.`,
+      'Dar de baja',
+    );
+    if (!confirmado) return;
+    S.darDeBajaUsuario(estado.usuario, almacen, id);
+    if (estado.editandoId === id) estado.editandoId = null;
+    toast('Cuenta dada de baja.');
+    renderRuta();
   },
   cerrarSesion: async () => {
     const confirmado = await confirmarCentral('¿Seguro que quieres cerrar sesión?', 'Cerrar sesión');
@@ -445,6 +473,41 @@ const formularios = {
         ? `${nombre} ya tiene ${vigentes.length} recomendación(es) vigente(s). Cambia el filtro a "Todas" para verlas, o descártalas para proponerlas de nuevo.`
         : `${nombre} no tiene asignaturas con nota bajo el umbral de una regla vigente.`);
     }
+    renderRuta();
+  },
+  cambioObligatorio: async (form) => {
+    const d = new FormData(form);
+    await S.cambiarPassword(estado.usuario, almacen, {
+      actual: d.get('actual'),
+      nueva: d.get('nueva'),
+      confirmacion: d.get('confirmacion'),
+    });
+    estado.usuario = almacen.buscar('usuarios', estado.usuario.id);
+    toast('Contraseña creada. Bienvenida o bienvenido a EduRed.');
+    renderRuta();
+  },
+  crearUsuario: async (form) => {
+    const d = new FormData(form);
+    const { usuario: nuevo, passwordTemporal } = await S.crearUsuario(estado.usuario, almacen, {
+      nombre: d.get('nombre'),
+      correo: d.get('correo'),
+      rol: d.get('rol'),
+      cursoIds: d.getAll('cursoIds'),
+      estudianteIds: d.getAll('estudianteIds'),
+    });
+    form.reset();
+    avisoCentral(`Cuenta creada para ${nuevo.nombre}. Contraseña temporal: ${passwordTemporal}. `
+      + 'Entrégala en persona: la persona deberá cambiarla al ingresar. No se volverá a mostrar.');
+    renderRuta();
+  },
+  editarUsuario: (form) => {
+    const d = new FormData(form);
+    const cambios = { nombre: d.get('nombre'), correo: d.get('correo') };
+    if (form.querySelector('[name="cursoIds"]')) cambios.cursoIds = d.getAll('cursoIds');
+    if (form.querySelector('[name="estudianteIds"]')) cambios.estudianteIds = d.getAll('estudianteIds');
+    S.editarUsuario(estado.usuario, almacen, d.get('id'), cambios);
+    estado.editandoId = null;
+    toast('Datos actualizados.');
     renderRuta();
   },
   cambiarPassword: async (form) => {

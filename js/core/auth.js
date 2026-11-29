@@ -36,3 +36,33 @@ export async function iniciarSesion(almacen, correo, password) {
   if (hash !== usuario.passwordHash) throw new CredencialesInvalidasError();
   return usuario;
 }
+
+export const LARGO_MINIMO_PASSWORD = 8;
+
+// Devuelve el motivo por el que una contraseña no sirve, o null si cumple.
+export function errorFortaleza(password, correo = '') {
+  if (password.length < LARGO_MINIMO_PASSWORD) {
+    return `La contraseña debe tener al menos ${LARGO_MINIMO_PASSWORD} caracteres.`;
+  }
+  if (!/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(password) || !/\d/.test(password)) {
+    return 'La contraseña debe combinar letras y números.';
+  }
+  const parteLocal = String(correo).split('@')[0].toLowerCase();
+  if (parteLocal.length >= 3 && password.toLowerCase().includes(parteLocal)) {
+    return 'La contraseña no puede contener la parte inicial de tu correo.';
+  }
+  return null;
+}
+
+const LETRAS = 'abcdefghjkmnpqrstuvwxyz';
+const NUMEROS = '23456789';
+
+function aleatorio(caracteres, largo) {
+  const bytes = crypto.getRandomValues(new Uint32Array(largo));
+  return [...bytes].map((n) => caracteres[n % caracteres.length]).join('');
+}
+
+// Contraseña temporal de 10 caracteres que siempre combina letras y números.
+export function generarPasswordTemporal() {
+  return `${aleatorio(LETRAS, 1)}${aleatorio(NUMEROS, 1)}${aleatorio(LETRAS + NUMEROS, 8)}`;
+}

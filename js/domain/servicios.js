@@ -2,7 +2,10 @@
 
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } from '../core/rbac.js';
-import { derivarHash, generarSalt } from '../core/auth.js';
+import {
+  derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, LARGO_MINIMO_PASSWORD,
+} from '../core/auth.js';
+
 import { ValidationError } from './models.js';
 import { periodoActual } from './periodo.js';
 import { evaluarReglas } from './rules.js';
@@ -16,7 +19,7 @@ import {
 
 // ---------- Cuenta ----------
 
-export const LARGO_MINIMO_PASSWORD = 8;
+export { LARGO_MINIMO_PASSWORD };
 
 // Cualquier usuario activo cambia su propia contraseña; nunca se guarda en claro.
 export async function cambiarPassword(usuario, almacen, { actual, nueva, confirmacion }) {
@@ -26,13 +29,140 @@ export async function cambiarPassword(usuario, almacen, { actual, nueva, confirm
     throw new ValidationError('La contraseña actual no es correcta.');
   }
   if (nueva !== confirmacion) throw new ValidationError('La nueva contraseña no coincide con la confirmación.');
-  if (nueva.length < LARGO_MINIMO_PASSWORD) {
-    throw new ValidationError(`La nueva contraseña debe tener al menos ${LARGO_MINIMO_PASSWORD} caracteres.`);
-  }
+  const motivo = errorFortaleza(nueva, cuenta.correo);
+  if (motivo) throw new ValidationError(motivo);
   if (nueva === actual) throw new ValidationError('La nueva contraseña debe ser distinta de la actual.');
   const salt = await generarSalt();
   const passwordHash = await derivarHash(nueva, salt);
-  return almacen.actualizar('usuarios', usuario.id, { salt, passwordHash });
+  // Cambiar la contraseña también cierra el cambio obligatorio de primer ingreso.
+  return almacen.actualizar('usuarios', usuario.id, { salt, passwordHash, debeCambiarPassword: false });
+}
+
+// ---------- Administración de usuarios ----------
+// Altas y bajas: solo el directivo. Docentes editan a sus estudiantes (nombre y correo).
+// Todas las validaciones viven aquí, no solo en la interfaz.
+
+const ROLES_VALIDOS = ['estudiante', 'apoderado', 'docente', 'directivo'];
+
+function validarCorreo(almacen, correo, ignorarId = null) {
+  const normal = String(correo ?? '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+$/.test(normal)) throw new ValidationError('Correo inválido.');
+  if (almacen.filtrar('usuarios', (u) => u.correo === normal && u.id !== ignorarId).length) {
+    throw new ValidationError('Ya existe un usuario con ese correo.');
+  }
+  return normal;
+}
+
+// Comprueba que rol, cursos y apoderados sean coherentes con el establecimiento.
+function validarVinculos(almacen, establecimientoId, { rol, cursoIds = [], estudianteIds = [] }) {
+  if (!ROLES_VALIDOS.includes(rol)) throw new ValidationError(`Rol no válido: ${rol}.`);
+  const cursos = almacen.todos('cursos').filter((c) => c.establecimientoId === establecimientoId).map((c) => c.id);
+  if (rol === 'estudiante' && (cursoIds.length !== 1 || !cursos.includes(cursoIds[0]))) {
+    throw new ValidationError('Un estudiante necesita un curso de su establecimiento.');
+  }
+  if (rol === 'docente' && (cursoIds.length === 0 || cursoIds.some((id) => !cursos.includes(id)))) {
+    throw new ValidationError('Un docente necesita cursos de su establecimiento.');
+  }
+  if (rol === 'apoderado') {
+    const estudiantes = almacen.todos('usuarios')
+      .filter((u) => u.rol === 'estudiante' && u.establecimientoId === establecimientoId).map((u) => u.id);
+    if (estudianteIds.some((id) => !estudiantes.includes(id))) {
+      throw new ValidationError('Un apoderado solo puede vincularse con estudiantes de su establecimiento.');
+    }
+  }
+}
+
+function usuarioDelEstablecimiento(usuario, almacen, id) {
+  const objetivo = almacen.buscar('usuarios', id);
+  if (!objetivo) throw new ValidationError('Usuario no encontrado.');
+  if (objetivo.establecimientoId !== usuario.establecimientoId) {
+    throw new PermisoDenegadoError('Ese usuario pertenece a otro establecimiento.');
+  }
+  return objetivo;
+}
+
+// Crea una cuenta con contraseña temporal. La devuelve una sola vez para entregarla en persona.
+export async function crearUsuario(usuario, almacen, datos) {
+  exigir(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const correo = validarCorreo(almacen, datos.correo);
+  const nombre = String(datos.nombre ?? '').trim();
+  if (!nombre) throw new ValidationError('El usuario necesita nombre.');
+  const cursoIds = [...(datos.cursoIds ?? [])];
+  const estudianteIds = [...(datos.estudianteIds ?? [])];
+  validarVinculos(almacen, usuario.establecimientoId, { rol: datos.rol, cursoIds, estudianteIds });
+
+  const temporal = generarPasswordTemporal();
+  const salt = await generarSalt();
+  const passwordHash = await derivarHash(temporal, salt);
+  const nuevo = almacen.insertar('usuarios', {
+    nombre,
+    correo,
+    rol: datos.rol,
+    establecimientoId: usuario.establecimientoId,
+    cursoIds: ['estudiante', 'docente'].includes(datos.rol) ? cursoIds : [],
+    estudianteIds: datos.rol === 'apoderado' ? estudianteIds : [],
+    salt,
+    passwordHash,
+    activo: true,
+    debeCambiarPassword: true,
+  });
+  return { usuario: nuevo, passwordTemporal: temporal };
+}
+
+// Edita datos de una cuenta. El docente solo cambia nombre y correo de sus estudiantes.
+export function editarUsuario(usuario, almacen, id, cambios) {
+  const objetivo = usuarioDelEstablecimiento(usuario, almacen, id);
+  const esDirectivo = puede(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const actualizaciones = {};
+
+  if (!esDirectivo) {
+    exigir(usuario, PERMISOS.USUARIOS_EDITAR_ESTUDIANTES);
+    if (objetivo.rol !== 'estudiante' || !estudiantesVisibles(usuario, almacen).some((e) => e.id === objetivo.id)) {
+      throw new PermisoDenegadoError('Solo puedes editar a los estudiantes de tus cursos.');
+    }
+    if (['rol', 'cursoIds', 'estudianteIds'].some((campo) => cambios[campo] !== undefined)) {
+      throw new PermisoDenegadoError('Solo el directivo cambia cursos, roles o vínculos.');
+    }
+  }
+
+  if (cambios.nombre !== undefined) {
+    const nombre = String(cambios.nombre).trim();
+    if (!nombre) throw new ValidationError('El nombre no puede quedar vacío.');
+    actualizaciones.nombre = nombre;
+  }
+  if (cambios.correo !== undefined) actualizaciones.correo = validarCorreo(almacen, cambios.correo, objetivo.id);
+
+  if (esDirectivo) {
+    if (cambios.rol !== undefined && cambios.rol !== objetivo.rol) {
+      throw new ValidationError('El rol no se cambia después de crear el usuario.');
+    }
+    const vinculos = {
+      rol: objetivo.rol,
+      cursoIds: cambios.cursoIds ?? objetivo.cursoIds,
+      estudianteIds: cambios.estudianteIds ?? objetivo.estudianteIds,
+    };
+    if (cambios.cursoIds !== undefined || cambios.estudianteIds !== undefined) {
+      validarVinculos(almacen, usuario.establecimientoId, vinculos);
+      if (cambios.cursoIds !== undefined && ['estudiante', 'docente'].includes(objetivo.rol)) {
+        actualizaciones.cursoIds = [...cambios.cursoIds];
+      }
+      if (cambios.estudianteIds !== undefined && objetivo.rol === 'apoderado') {
+        actualizaciones.estudianteIds = [...cambios.estudianteIds];
+      }
+    }
+  }
+
+  if (Object.keys(actualizaciones).length === 0) return objetivo;
+  return almacen.actualizar('usuarios', id, actualizaciones);
+}
+
+// Baja lógica: la cuenta deja de poder entrar, pero notas, asistencia y planes se conservan.
+export function darDeBajaUsuario(usuario, almacen, id) {
+  exigir(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const objetivo = usuarioDelEstablecimiento(usuario, almacen, id);
+  if (objetivo.id === usuario.id) throw new ValidationError('No puedes dar de baja tu propia cuenta.');
+  if (!objetivo.activo) throw new ValidationError('El usuario ya está dado de baja.');
+  return almacen.actualizar('usuarios', id, { activo: false });
 }
 
 // ---------- Biblioteca de recursos ----------

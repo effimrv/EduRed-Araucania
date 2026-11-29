@@ -73,10 +73,10 @@ const saltar = (nombre) => (disponible ? nombre : `${nombre} (omitida: no se enc
 
 test(saltar('cada rol ve solo los menús que le corresponden'), { skip: !disponible }, async () => {
   const esperado = {
-    'docente@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta'],
+    'docente@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Usuarios'],
     'ana@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta'],
     'apoderada@edured.cl': ['Inicio', 'Biblioteca', 'Seguimiento', 'Informes', 'Mi cuenta'],
-    'directiva@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Informes', 'Mi cuenta'],
+    'directiva@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Informes', 'Mi cuenta', 'Usuarios'],
   };
   for (const [correo, menus] of Object.entries(esperado)) {
     const { page, cerrar } = await nuevaSesionDeNavegador();
@@ -204,10 +204,10 @@ test(saltar('sin conexión, una propuesta se guarda en el equipo, sobrevive a re
 // ---------- Fase 4: pruebas funcionales, técnicas y de seguridad ----------
 
 const RUTAS_POR_ROL = {
-  'docente@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta'],
+  'docente@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'usuarios'],
   'ana@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta'],
   'apoderada@edured.cl': ['inicio', 'biblioteca', 'seguimiento', 'informes', 'cuenta'],
-  'directiva@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'informes', 'cuenta'],
+  'directiva@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'informes', 'cuenta', 'usuarios'],
 };
 
 test(saltar('funcional: cada vista de cada rol se muestra sin errores ni escapes de consola'), { skip: !disponible }, async () => {
@@ -464,5 +464,62 @@ test(saltar('cerrar sesión pide confirmación y se puede cancelar'), { skip: !d
   await page.waitForSelector('.aviso-central [data-confirmar]');
   await page.click('.aviso-central [data-confirmar]');
   await page.waitForSelector('form[data-form="login"]');
+  await cerrar();
+});
+
+// ---------- Administración de usuarios (tarea 3.6.2) ----------
+
+test(saltar('usuarios: el directivo crea una cuenta y la persona debe cambiar la contraseña temporal al ingresar'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'directiva@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
+  await page.type('form[data-form="crearUsuario"] input[name="nombre"]', 'Lucía Pérez');
+  await page.type('form[data-form="crearUsuario"] input[name="correo"]', 'lucia.perez@edured.cl');
+  await page.select('form[data-form="crearUsuario"] select[name="cursoIds"]', 'cur-4a');
+  await page.click('form[data-form="crearUsuario"] button[type="submit"]');
+  await page.waitForSelector('.aviso-central');
+  const texto = await page.$eval('.aviso-central', (el) => el.innerText);
+  const temporal = texto.match(/Contraseña temporal: (\S+)\./)?.[1];
+  assert.ok(temporal && temporal.length === 10, 'la contraseña temporal se muestra una vez');
+  await page.click('.aviso-central [data-cerrar-aviso]');
+
+  // Primer ingreso: la app pide crear la contraseña antes del menú, así que no usamos entrar().
+  // El botón de la barra inferior de la sidebar queda al borde de la ventana: se dispara el clic en la página.
+  await page.evaluate(() => document.querySelector('button[data-action="cerrarSesion"]').click());
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForSelector('form[data-form="login"]');
+  await sleep(300); // el login se vuelve a dibujar al cambiar de ruta; esperamos a que termine
+  await page.type('input[name="correo"]', 'lucia.perez@edured.cl');
+  await page.type('input[name="password"]', temporal);
+  await page.click('form[data-form="login"] button[type="submit"]');
+  await page.waitForSelector('form[data-form="cambioObligatorio"]');
+  assert.equal(await page.$eval('.login-form h2', (el) => el.textContent), 'Crea tu contraseña');
+  await page.type('form[data-form="cambioObligatorio"] input[name="actual"]', temporal);
+  await page.type('form[data-form="cambioObligatorio"] input[name="nueva"]', 'nuevaClave2026');
+  await page.type('form[data-form="cambioObligatorio"] input[name="confirmacion"]', 'nuevaClave2026');
+  await page.click('form[data-form="cambioObligatorio"] button[type="submit"]');
+  await page.waitForSelector('.barra-lateral');
+  await cerrar();
+});
+
+test(saltar('usuarios: el docente edita a una estudiante y el directivo da de baja una cuenta con confirmación'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.click('button[data-action="editarUsuario"][data-id="usr-est-ana"]');
+  await page.waitForSelector('form[data-form="editarUsuario"]');
+  await page.click('form[data-form="editarUsuario"] input[name="nombre"]', { clickCount: 3 });
+  await page.type('form[data-form="editarUsuario"] input[name="nombre"]', 'Ana María Quilodrán');
+  await page.click('form[data-form="editarUsuario"] button[type="submit"]');
+  await page.waitForFunction(() => document.querySelector('#vista').innerText.includes('Ana María Quilodrán'));
+
+  await cambiarCuenta(page, 'directiva@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.click('button[data-action="darDeBajaUsuario"][data-id="usr-est-benjamin"]');
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('dada de baja')));
   await cerrar();
 });
