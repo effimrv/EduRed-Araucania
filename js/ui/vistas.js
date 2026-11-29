@@ -10,6 +10,7 @@ import { Resultado } from '../domain/models.js';
 import { ESTADO_PENDIENTE, ORIGEN_IA } from '../domain/ia.js';
 import { ESTADO_BORRADOR } from '../domain/planes.js';
 import { periodoActual } from '../domain/periodo.js';
+import { MANUALES } from '../domain/manuales.js';
 import { badge, descargar, encabezado, esc, estadoRecurso, formatearFecha, kpi, tabla, vacio } from './componentes.js';
 
 export const NIVELES = ['4° básico'];
@@ -1019,6 +1020,34 @@ export function vistaCuenta(ctx) {
     </div>`;
 }
 
+// ---------- Ayuda ----------
+// Muestra solo el manual del rol de la sesión: nunca el de otro rol.
+
+export function vistaAyuda(ctx) {
+  const manual = MANUALES[ctx.usuario.rol];
+  if (!manual) return vacio('No hay manual para tu rol.');
+  return `
+    ${encabezado(manual.titulo, manual.resumen)}
+    <section class="tarjeta manual">
+      <ul class="manual-acciones">
+        ${manual.acciones.map((a) => `
+          <li>
+            <span class="badge primario">${esc(etiquetaPantalla(a.pantalla))}</span>
+            <span>${esc(a.texto)}</span>
+          </li>`).join('')}
+      </ul>
+    </section>
+    <section class="tarjeta" style="margin-top:var(--gutter)">
+      <h2>Sin conexión a internet</h2>
+      <p class="suave">Si no hay red, puedes seguir trabajando. Revisa la guía rápida para saber qué se guarda y cómo se envía.</p>
+      <a class="boton-enlace" href="ayuda/sin-conexion.html">Abrir la guía sin conexión</a>
+    </section>`;
+}
+
+function etiquetaPantalla(clave) {
+  return { inicio: 'Inicio', biblioteca: 'Biblioteca', tutorias: 'Tutorías', seguimiento: 'Seguimiento', recomendaciones: 'Recomendaciones', informes: 'Informes', cuenta: 'Mi cuenta', ayuda: 'Ayuda' }[clave] ?? clave;
+}
+
 export const VISTAS = {
   inicio: { titulo: 'Inicio', icono: '⌂', render: vistaInicio, permisos: [] },
   biblioteca: { titulo: 'Biblioteca', icono: '▤', render: vistaBiblioteca, permisos: [PERMISOS.BIBLIOTECA_VER] },
@@ -1030,6 +1059,7 @@ export const VISTAS = {
   recomendaciones: { titulo: 'Recomendaciones', icono: '★', render: vistaRecomendaciones, permisos: [PERMISOS.RECOMENDACIONES_VER] },
   informes: { titulo: 'Informes', icono: '▦', render: vistaInformes, permisos: [PERMISOS.INFORMES_GENERAR] },
   cuenta: { titulo: 'Mi cuenta', icono: '⚙', render: vistaCuenta, permisos: [] },
+  ayuda: { titulo: 'Ayuda', icono: '?', render: vistaAyuda, permisos: [] },
 };
 
 export function vistaPermitida(usuario, clave) {
