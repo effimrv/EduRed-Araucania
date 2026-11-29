@@ -1,8 +1,10 @@
 // Casos de uso de la plataforma. Cada función verifica el permiso (y el alcance) antes de tocar datos.
 
+import { ESTADO_RECOMENDACION } from './estados.js';
 import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } from '../core/rbac.js';
 import { derivarHash, generarSalt } from '../core/auth.js';
 import { ValidationError } from './models.js';
+import { periodoActual } from './periodo.js';
 import { evaluarReglas } from './rules.js';
 import {
   construirPayloadIA, validarRespuestaIA, ESTADO_PENDIENTE, ORIGEN_IA,
@@ -192,6 +194,8 @@ export function alternarRegla(usuario, almacen, reglaId) {
   exigir(usuario, PERMISOS.REGLAS_GESTIONAR);
   const regla = almacen.buscar('reglas', reglaId);
   if (!regla) throw new ValidationError('Regla no encontrada.');
+  // Una regla sin aprobación de un docente no puede activarse ni desactivarse: nunca genera recomendaciones.
+  if (!regla.aprobadaPor) throw new ValidationError('Esta regla aún no fue aprobada por un docente.');
   return almacen.actualizar('reglas', reglaId, { activa: !regla.activa });
 }
 
@@ -223,7 +227,7 @@ export function marcarRecomendacion(usuario, almacen, recomendacionId, estado) {
   if (!esPropia && !esDeSuAlcance) {
     throw new PermisoDenegadoError('No puedes modificar esta recomendación.');
   }
-  if (!['sugerida', 'vista', 'descartada'].includes(estado)) throw new ValidationError('Estado inválido.');
+  if (![ESTADO_RECOMENDACION.SUGERIDA, ESTADO_RECOMENDACION.VISTA, ESTADO_RECOMENDACION.DESCARTADA].includes(estado)) throw new ValidationError('Estado inválido.');
   return almacen.actualizar('recomendaciones', recomendacionId, { estado });
 }
 
@@ -265,7 +269,7 @@ export async function solicitarSugerenciasIA(usuario, almacen, { cursoId = '' } 
   const existentes = almacen.todos('recomendaciones');
   let creadas = 0;
   validas.forEach((s) => {
-    const yaExiste = existentes.some((r) => r.estudianteId === s.estudianteId && r.recursoId === s.recursoId && r.estado !== 'descartada');
+    const yaExiste = existentes.some((r) => r.estudianteId === s.estudianteId && r.recursoId === s.recursoId && r.estado !== ESTADO_RECOMENDACION.DESCARTADA);
     if (yaExiste) return;
     almacen.insertar('recomendaciones', {
       estudianteId: s.estudianteId, recursoId: s.recursoId, motivo: s.motivo,
@@ -286,7 +290,7 @@ export function revisarSugerenciaIA(usuario, almacen, recomendacionId, decision)
     throw new PermisoDenegadoError('Estudiante fuera de tu alcance.');
   }
   if (!['aprobar', 'descartar'].includes(decision)) throw new ValidationError('Decisión inválida.');
-  const estado = decision === 'aprobar' ? 'sugerida' : 'descartada';
+  const estado = decision === 'aprobar' ? ESTADO_RECOMENDACION.SUGERIDA : ESTADO_RECOMENDACION.DESCARTADA;
   return almacen.actualizar('recomendaciones', recomendacionId, { estado, revisadaPor: usuario.id });
 }
 
@@ -341,7 +345,7 @@ export async function generarPlanesIA(usuario, almacen, { cursoId = '' } = {}, c
     descartados += resultado.descartados;
     resultado.planes.forEach((plan) => {
       almacen.insertar('planes', {
-        estudianteId: plan.estudianteId, periodo: '2026-1', origen: 'ia', estado: ESTADO_BORRADOR, pasos: plan.pasos,
+        estudianteId: plan.estudianteId, periodo: periodoActual(almacen.todos('resultados')), origen: 'ia', estado: ESTADO_BORRADOR, pasos: plan.pasos,
       });
       creados += 1;
     });

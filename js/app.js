@@ -1,5 +1,6 @@
 // Punto de entrada: sesión, enrutado por hash, render de la interfaz y acciones.
 
+import { ESTADO_RECOMENDACION } from './domain/estados.js';
 import { Almacen, ColaSincronizacion } from './core/sync.js';
 import { iniciarSesion } from './core/auth.js';
 import { Descargas } from './core/descargas.js';
@@ -341,7 +342,7 @@ const acciones = {
     let yaVigentes = 0;
     let sinRegla = 0;
     alcance.forEach((e) => {
-      const vigentesAntes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === e.id && r.estado !== 'descartada').length;
+      const vigentesAntes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === e.id && r.estado !== ESTADO_RECOMENDACION.DESCARTADA).length;
       const nuevas = S.generarRecomendaciones(estado.usuario, almacen, e.id).length;
       creadas += nuevas;
       if (nuevas > 0) conNuevas += 1;
@@ -435,7 +436,7 @@ const formularios = {
     if (nuevas.length) {
       toast(`Se generaron ${nuevas.length} recomendación(es).`);
     } else {
-      const vigentes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === estudianteId && r.estado !== 'descartada');
+      const vigentes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === estudianteId && r.estado !== ESTADO_RECOMENDACION.DESCARTADA);
       const nombre = almacen.buscar('usuarios', estudianteId)?.nombre ?? 'Esta estudiante';
       toast(vigentes.length
         ? `${nombre} ya tiene ${vigentes.length} recomendación(es) vigente(s). Cambia el filtro a "Todas" para verlas, o descártalas para proponerlas de nuevo.`

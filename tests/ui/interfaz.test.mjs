@@ -389,3 +389,60 @@ test(saltar('rechazo de recursos: el docente escribe el motivo y quien propuso e
   await page.waitForFunction((t) => document.querySelector('#vista').innerText.includes(t), {}, motivo);
   await cerrar();
 });
+
+// ---------- Guion UAT (tests/uat/guion-uat.md): casos E8, E9 y E12, y la regla sin aprobar ----------
+
+test(saltar('UAT E8: la estudiante cancela su inscripción antes del inicio'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'ana@edured.cl');
+  await irA(page, '#/tutorias');
+  await page.click('button[data-action="cancelarInscripcion"][data-id="tut-1"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Inscripción cancelada')));
+  await page.waitForSelector('button[data-action="inscribirse"][data-id="tut-1"]');
+  await cerrar();
+});
+
+test(saltar('UAT E9: el docente registra la asistencia de una tutoría'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/tutorias');
+  await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
+  const formulario = 'form[data-form="guardarAsistencia"][data-tutoria="tut-1"]';
+  await page.click(`${formulario} input[name="presente"][value="usr-est-ana"]`);
+  await page.click(`${formulario} button[type="submit"]`);
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Asistencia guardada')));
+  const registro = await page.evaluate(() => JSON.parse(localStorage.getItem('edured:asistencias'))
+    .find((a) => a.tutoriaId === 'tut-1' && a.estudianteId === 'usr-est-ana'));
+  assert.equal(registro?.presente, true);
+  await cerrar();
+});
+
+test(saltar('UAT E12: la apoderada descarga un CSV solo con los datos de su hija'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'apoderada@edured.cl');
+  await irA(page, '#/informes');
+  // Captura el archivo que se genera al descargar, sin depender del navegador.
+  await page.evaluate(() => {
+    window.__csv = null;
+    const original = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => { window.__csv = blob; return original(blob); };
+  });
+  await page.click('button[data-action="descargarInforme"]');
+  await page.waitForFunction(() => window.__csv !== null);
+  const texto = await page.evaluate(() => window.__csv.text());
+  const lineas = texto.trim().split('\n');
+  assert.equal(lineas[0], 'estudiante,curso,promedio,asistencia_pct,recomendaciones_sugeridas');
+  assert.equal(lineas.length, 2, 'una sola estudiante');
+  assert.match(lineas[1], /^Ana Quilodrán,/);
+  await cerrar();
+});
+
+test(saltar('reglas: una regla sin aprobación no muestra el botón de activar o desactivar'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/recomendaciones');
+  await page.waitForSelector('#vista');
+  assert.equal(await page.$('button[data-action="alternarRegla"][data-id="reg-3"]'), null);
+  assert.match(await page.$eval('#vista', (el) => el.innerText), /Pendiente de aprobación/);
+  await cerrar();
+});

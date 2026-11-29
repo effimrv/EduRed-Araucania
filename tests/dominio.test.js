@@ -10,6 +10,7 @@ import { Descargas } from '../js/core/descargas.js';
 import { esc } from '../js/ui/componentes.js';
 import { construirPayloadIA, validarRespuestaIA } from '../js/domain/ia.js';
 import { construirPayloadPlanes, validarRespuestaPlanes } from '../js/domain/planes.js';
+import { periodoActual, PERIODO_RESPALDO } from '../js/domain/periodo.js';
 import { sesionVencida, MINUTOS_INACTIVIDAD } from '../js/core/sesion.js';
 import { evaluarReglas, ultimasNotas } from '../js/domain/rules.js';
 import { construirInforme, aCSV, promedio, porcentajeAsistencia, filtrarInforme, resumenInforme } from '../js/domain/reports.js';
@@ -645,4 +646,32 @@ test('planes: los estudiantes se envían por lotes para que cada respuesta quepa
   assert.ok(tamanos.every((n) => n <= 5), 'ningún lote supera 5 estudiantes');
   assert.equal(tamanos.reduce((a, b) => a + b, 0), elegibles, 'cada estudiante elegible entra en un lote');
   assert.equal(tamanos.length, Math.ceil(elegibles / 5));
+});
+
+test('periodo: el periodo activo sale de las notas y los planes anteriores siguen visibles', async () => {
+  assert.equal(periodoActual([{ periodo: '2026-1' }, { periodo: '2026-2' }, { periodo: '2025-2' }]), '2026-2');
+  assert.equal(periodoActual([]), PERIODO_RESPALDO);
+
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const ana = usuarioDe(almacen, 'usr-est-ana');
+  // Un plan aprobado de un periodo anterior no debe desaparecer cuando cambia el periodo activo.
+  almacen.insertar('planes', {
+    estudianteId: ana.id, periodo: '2025-2', origen: 'ia', estado: 'aprobado',
+    pasos: [{ asignaturaId: 'asg-len', titulo: 'Repasa', descripcion: 'Lee cada día.', recursoId: null }],
+  });
+  almacen.insertar('resultados', { estudianteId: ana.id, asignaturaId: 'asg-len', periodo: '2027-1', nota: 5 });
+  assert.equal(periodoActual(almacen.todos('resultados')), '2027-1');
+  assert.equal(S.planesDeEstudiante(ana, almacen).length, 1);
+  assert.equal(S.planesDeEstudiante(ana, almacen)[0].periodo, '2025-2');
+});
+
+test('reglas: una regla sin aprobación no se puede activar ni desactivar', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  // reg-3 (Ciencias) nunca fue aprobada.
+  assert.throws(() => S.alternarRegla(docente, almacen, 'reg-3'), ValidationError);
+  assert.equal(almacen.buscar('reglas', 'reg-3').activa, true, 'sin cambios');
+  // Una regla aprobada sí se puede desactivar.
+  assert.equal(S.alternarRegla(docente, almacen, 'reg-1').activa, false);
 });

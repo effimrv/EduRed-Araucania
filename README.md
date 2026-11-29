@@ -47,6 +47,17 @@ La IA propone recursos para estudiantes con notas bajo 4,0. Nunca decide sola: c
 - Cada llamada queda en `logs/ia-auditoria.jsonl` (fecha, usuario que la pidió, cantidades, estado, tokens). No guarda nombres, notas ni texto de las sugerencias.
 - El proxy solo acepta peticiones desde este equipo y escucha únicamente en `127.0.0.1`.
 
+**Estados de las recomendaciones** (definidos en `js/domain/estados.js`)
+
+| Estado | Qué significa | Quién lo ve |
+|---|---|---|
+| `sugerida` | Visible para la estudiante: recomendación por reglas o sugerencia aprobada por un docente | Estudiante y docente |
+| `vista` | La estudiante la marcó como vista | Estudiante y docente |
+| `descartada` | Descartada; no bloquea que se vuelva a proponer | Estudiante y docente |
+| `pendiente_revision` | Sugerencia de IA sin revisar | Solo el docente |
+
+Los valores se guardan en los datos, así que no se cambian sin migrar los registros existentes.
+
 **Planes de mejora semanales (IA)**
 
 Para cada estudiante con asignaturas bajo 4,0, la IA redacta hasta tres pasos concretos. Funciona así:

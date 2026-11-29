@@ -1,6 +1,7 @@
 // Vistas de la plataforma. Cada vista recibe el contexto de sesión y devuelve HTML.
 // Las acciones (botones y formularios) se resuelven en app.js con data-action / data-form.
 
+import { ESTADO_RECOMENDACION } from '../domain/estados.js';
 import { PERMISOS, puede, estudiantesVisibles } from '../core/rbac.js';
 import { construirInforme, aCSV, filtrarInforme, resumenInforme, UMBRAL_ASISTENCIA } from '../domain/reports.js';
 import * as S from '../domain/servicios.js';
@@ -8,6 +9,7 @@ import { ultimasNotas } from '../domain/rules.js';
 import { Resultado } from '../domain/models.js';
 import { ESTADO_PENDIENTE, ORIGEN_IA } from '../domain/ia.js';
 import { ESTADO_BORRADOR } from '../domain/planes.js';
+import { periodoActual } from '../domain/periodo.js';
 import { badge, descargar, encabezado, esc, estadoRecurso, formatearFecha, kpi, tabla, vacio } from './componentes.js';
 
 export const NIVELES = ['4° básico'];
@@ -167,7 +169,7 @@ function inicioEstudiante(ctx) {
   const notas = notasDe(almacen, usuario.id);
   const prom = promedioDe(notas);
   const asist = asistenciaDe(almacen, usuario.id);
-  const recs = almacen.filtrar('recomendaciones', (r) => r.estudianteId === usuario.id && r.estado === 'sugerida');
+  const recs = almacen.filtrar('recomendaciones', (r) => r.estudianteId === usuario.id && r.estado === ESTADO_RECOMENDACION.SUGERIDA);
   const recursos = almacen.todos('recursos');
   return `
     ${encabezadoInicio(usuario, almacen)}
@@ -178,7 +180,7 @@ function inicioEstudiante(ctx) {
       ${kpi('Recursos disponibles', recursos.filter((r) => r.estado === 'aprobado').length)}
     </section>
     <section class="grid dos" style="margin-top:var(--gutter)">
-      <div class="tarjeta"><h2>Mis notas</h2><p class="suave">Periodo 2026-1</p>${filasNotas(notas)}</div>
+      <div class="tarjeta"><h2>Mis notas</h2><p class="suave">Periodo ${esc(periodoActual(almacen.todos('resultados')))}</p>${filasNotas(notas)}</div>
       <div class="tarjeta"><h2>Recomendado para ti</h2>${recs.length
         ? recs.map((r) => `<div class="fila-simple">
               <div><strong>${esc(recursos.find((x) => x.id === r.recursoId)?.titulo ?? 'Recurso')}</strong>
@@ -206,7 +208,7 @@ function inicioApoderado(ctx) {
           ${kpi('Promedio', formatoNota(prom))}
           ${kpi('Asistencia', asist === null ? '—' : asist + '%')}
         </div>
-        <h3>Notas</h3><p class="suave">Periodo 2026-1</p>${filasNotas(notas)}
+        <h3>Notas</h3><p class="suave">Periodo ${esc(periodoActual(almacen.todos('resultados')))}</p>${filasNotas(notas)}
       </div>`;
   }).join('');
   return `
@@ -555,7 +557,7 @@ export function vistaSeguimiento(ctx) {
       <form data-form="registrarResultado" class="grid dos" style="margin-top:1rem">
         <label>Estudiante<select name="estudianteId">${opciones(visibles.map((e) => ({ value: e.id, label: e.nombre })))}</select></label>
         <label>Asignatura<select name="asignaturaId">${opciones(asignaturas.map((a) => ({ value: a.id, label: a.nombre })))}</select></label>
-        <label>Periodo<input name="periodo" value="2026-1" required pattern="\\d{4}-\\d"></label>
+        <label>Periodo<input name="periodo" value="${esc(periodoActual(almacen.todos('resultados')))}" required pattern="\\d{4}-\\d"></label>
         <label>Nota (1,0 a 7,0)<input name="nota" type="number" step="0.1" min="1" max="7" required></label>
         <div class="acciones" style="align-self:end"><button class="primario" type="submit">Guardar nota</button></div>
       </form>
@@ -665,7 +667,7 @@ export function vistaRecomendaciones(ctx) {
   const esDocente = usuario.rol === 'docente';
 
   const etiquetaEstado = { sugerida: 'Sugerida', vista: 'Vista', descartada: 'Descartada' };
-  const estadoElegido = filtros.estadoRecomendacion || 'sugerida';
+  const estadoElegido = filtros.estadoRecomendacion || ESTADO_RECOMENDACION.SUGERIDA;
   const nombreRecurso = (id) => recursos.find((x) => x.id === id)?.titulo ?? 'Recurso';
   const listaRecs = recs
     .filter((r) => estadoElegido === 'todas' || r.estado === estadoElegido)
@@ -784,7 +786,9 @@ export function vistaRecomendaciones(ctx) {
         { titulo: 'Regla', valor: (r) => esc(r.nombre) },
         { titulo: 'Umbral', valor: (r) => formatoNota(r.umbral) },
         { titulo: 'Estado', valor: (r) => r.estaVigente() ? badge('Vigente', 'ok') : badge(r.aprobadaPor ? 'Desactivada' : 'Sin aprobar', 'alerta') },
-        { titulo: 'Acción', valor: (r) => `<div class="tabla-acciones"><button data-action="alternarRegla" data-id="${esc(r.id)}">${r.activa ? 'Desactivar' : 'Activar'}</button></div>` },
+        { titulo: 'Acción', valor: (r) => r.aprobadaPor
+          ? `<div class="tabla-acciones"><button data-action="alternarRegla" data-id="${esc(r.id)}">${r.activa ? 'Desactivar' : 'Activar'}</button></div>`
+          : '<span class="suave">Pendiente de aprobación</span>' },
       ], reglas)}
     </section>` : '';
 
@@ -801,9 +805,9 @@ export function vistaRecomendaciones(ctx) {
       <label>Mostrar
         <select data-filtro="estadoRecomendacion">
           ${opciones([
-            { value: 'sugerida', label: 'Sugeridas (por revisar)' },
-            { value: 'vista', label: 'Vistas' },
-            { value: 'descartada', label: 'Descartadas' },
+            { value: ESTADO_RECOMENDACION.SUGERIDA, label: 'Sugeridas (por revisar)' },
+            { value: ESTADO_RECOMENDACION.VISTA, label: 'Vistas' },
+            { value: ESTADO_RECOMENDACION.DESCARTADA, label: 'Descartadas' },
             { value: 'todas', label: 'Todas' },
           ], estadoElegido)}
         </select>
@@ -823,17 +827,17 @@ export function vistaRecomendaciones(ctx) {
           }
           return f.r.origen === ORIGEN_IA ? badge('IA', 'primario') : badge('Regla');
         } },
-        { titulo: 'Estado', valor: (f) => badge(etiquetaEstado[f.r.estado] ?? f.r.estado, f.r.estado === 'sugerida' ? 'alerta' : (f.r.estado === 'vista' ? 'ok' : '')) },
+        { titulo: 'Estado', valor: (f) => badge(etiquetaEstado[f.r.estado] ?? f.r.estado, f.r.estado === ESTADO_RECOMENDACION.SUGERIDA ? 'alerta' : (f.r.estado === ESTADO_RECOMENDACION.VISTA ? 'ok' : '')) },
         ...(usuario.rol === 'docente' ? [{
           titulo: 'Acción',
-          valor: (f) => f.r.estado === 'descartada' ? '' : `<div class="tabla-acciones">
+          valor: (f) => f.r.estado === ESTADO_RECOMENDACION.DESCARTADA ? '' : `<div class="tabla-acciones">
             <button class="fantasma peligro" data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="descartada">Descartar</button>
           </div>`,
         }] : []),
         ...(usuario.rol === 'estudiante' ? [{
           titulo: 'Acción',
-          valor: (f) => f.r.estado === 'descartada' ? '' : `<div class="tabla-acciones">
-            <button data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="vista">${f.r.estado === 'vista' ? 'Vista' : 'Marcar como vista'}</button>
+          valor: (f) => f.r.estado === ESTADO_RECOMENDACION.DESCARTADA ? '' : `<div class="tabla-acciones">
+            <button data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="vista">${f.r.estado === ESTADO_RECOMENDACION.VISTA ? 'Vista' : 'Marcar como vista'}</button>
             <button class="fantasma peligro" data-action="marcarRecomendacion" data-id="${esc(f.r.id)}" data-estado="descartada">Descartar</button>
           </div>`,
         }] : []),
@@ -851,7 +855,7 @@ function bloqueInformePersonal(almacen, usuario, e, filaResumen) {
   const asist = almacen.filtrar('asistencias', (a) => a.estudianteId === e.id);
   const presentes = asist.filter((a) => a.presente).length;
   const recs = almacen.filtrar('recomendaciones', (r) => r.estudianteId === e.id
-    && r.estado !== ESTADO_PENDIENTE && r.estado !== 'descartada');
+    && r.estado !== ESTADO_PENDIENTE && r.estado !== ESTADO_RECOMENDACION.DESCARTADA);
   const recursos = almacen.todos('recursos');
   const proximas = almacen.todos('tutorias')
     .filter((t) => e.cursoIds.includes(t.cursoId) && Date.parse(t.inicio) >= Date.now())
@@ -862,7 +866,7 @@ function bloqueInformePersonal(almacen, usuario, e, filaResumen) {
   return `
     <section class="tarjeta" style="margin-bottom:var(--gutter)">
       <h2>${esc(filaResumen.estudiante)}</h2>
-      <p class="suave">${esc(filaResumen.curso)} · periodo 2026-1</p>
+      <p class="suave">${esc(filaResumen.curso)} · periodo ${esc(periodoActual(almacen.todos('resultados')))}</p>
       <div class="grid kpis" style="margin:.75rem 0">
         ${kpi('Promedio', formatoNota(filaResumen.promedio))}
         ${kpi('Asistencia a sesiones', pct(filaResumen.asistencia))}

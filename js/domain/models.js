@@ -1,6 +1,7 @@
 // Modelo de dominio de EduRed Araucanía.
 // Cada clase representa una entidad de la BBDD (ver docs/modelo-datos.md).
 
+import { ESTADO_RECOMENDACION } from './estados.js';
 export class ValidationError extends Error {
   constructor(message) {
     super(message);
@@ -238,7 +239,7 @@ export class Regla extends Entidad {
 }
 
 export class Recomendacion extends Entidad {
-  static ESTADOS = ['sugerida', 'vista', 'descartada', 'pendiente_revision'];
+  static ESTADOS = [ESTADO_RECOMENDACION.SUGERIDA, ESTADO_RECOMENDACION.VISTA, ESTADO_RECOMENDACION.DESCARTADA, ESTADO_RECOMENDACION.PENDIENTE];
   static ORIGENES = ['regla', 'ia'];
 
   constructor(datos = {}) {
@@ -248,8 +249,8 @@ export class Recomendacion extends Entidad {
     this.recursoId = datos.recursoId;
     this.motivo = datos.motivo ?? '';
     this.origen = datos.origen ?? 'regla';
-    // 'pendiente_revision' = sugerencia de IA aún no revisada por un docente: no es visible para el estudiante.
-    this.estado = datos.estado ?? 'sugerida';
+    // ESTADO_RECOMENDACION.PENDIENTE = sugerencia de IA aún no revisada por un docente: no es visible para el estudiante.
+    this.estado = datos.estado ?? ESTADO_RECOMENDACION.SUGERIDA;
     this.revisadaPor = datos.revisadaPor ?? null;
     this.validar();
   }

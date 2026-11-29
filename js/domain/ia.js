@@ -1,10 +1,11 @@
 // Sugerencias de IA: preparación de datos y validación de la respuesta.
 // Este módulo es puro: no hace red ni toca el DOM. La llamada al modelo llega desde fuera.
 
+import { ESTADO_RECOMENDACION } from './estados.js';
 import { Resultado } from './models.js';
 import { ultimasNotas } from './rules.js';
 
-export const ESTADO_PENDIENTE = 'pendiente_revision';
+export const ESTADO_PENDIENTE = ESTADO_RECOMENDACION.PENDIENTE;
 export const ORIGEN_IA = 'ia';
 export const LARGO_MAXIMO_MOTIVO = 300;
 
