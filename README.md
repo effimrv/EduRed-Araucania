@@ -47,6 +47,39 @@ La IA propone recursos para estudiantes con notas bajo 4,0. Nunca decide sola: c
 - Cada llamada queda en `logs/ia-auditoria.jsonl` (fecha, usuario que la pidió, cantidades, estado, tokens). No guarda nombres, notas ni texto de las sugerencias.
 - El proxy solo acepta peticiones desde este equipo y escucha únicamente en `127.0.0.1`.
 
+**Administración de usuarios** (vista *Usuarios*)
+
+- Solo el **directivo** crea, da de baja y cambia cursos, roles y vínculos de su establecimiento.
+- El **docente** edita el nombre y el correo de los estudiantes de sus cursos. No crea ni da de baja a nadie.
+- Cada cuenta nueva recibe una **contraseña temporal** que se muestra una sola vez. Al ingresar, la persona debe crear su contraseña antes de usar la plataforma.
+- La baja es lógica: la cuenta no puede entrar, pero las notas, asistencia y planes se conservan.
+- Un estudiante puede tener varios apoderados, y cada apoderado ve solo a sus pupilos.
+- Todas las reglas (permisos, alcance, correo único, rol válido, vínculos del mismo establecimiento) se validan en `js/domain/servicios.js`.
+
+**Recuperación de contraseña**
+
+- En el ingreso, **¿Olvidaste tu contraseña?** pide el correo, el código de 6 dígitos y la contraseña nueva.
+- Solo el **directivo** genera el código, desde la vista *Usuarios*, y debe **entregarlo en persona**. El código no se envía por correo ni se muestra a quien lo pide.
+- El código vence a los **15 minutos**, sirve **una sola vez** y, si se genera uno nuevo, invalida el anterior.
+- Tras **5 intentos fallidos**, el código queda bloqueado.
+- Se guarda solo el hash del código. Una contraseña débil (menos de 8 caracteres, sin letras y números, o con la parte inicial del correo) se rechaza sin gastar el código.
+- En el prototipo el código aparece en pantalla al directivo. **En producción** la recuperación debe enviarse por un canal distinto de la misma pantalla.
+
+**Límite de intentos en el ingreso**
+
+- **Por cuenta:** 5 fallos seguidos bloquean esa cuenta 15 minutos. Un ingreso correcto reinicia el contador.
+- **Por equipo:** 20 fallos en 15 minutos bloquean el ingreso desde ese equipo 15 minutos, sea cual sea la cuenta.
+- El mensaje es el mismo si la cuenta no existe o si la contraseña está mal, y no dice cuántos intentos quedan.
+- Los valores están en constantes exportadas en `js/domain/servicios.js` (`MAX_INTENTOS_CUENTA`, `BLOQUEO_CUENTA_MINUTOS`, `MAX_INTENTOS_EQUIPO`, `VENTANA_EQUIPO_MINUTOS`, `BLOQUEO_EQUIPO_MINUTOS`).
+- El contador vive en este equipo (en el navegador). Un atacante que cambie de equipo empieza de cero; por eso el límite definitivo debe estar en el servidor.
+
+**Pendientes de infraestructura** (no se resuelven con cambios en este repositorio)
+- Servidor real con base de datos (la arquitectura está en `docs/`).
+- Sesiones y permisos validados en el servidor; hoy se validan en el navegador.
+- HTTPS y un dominio propio.
+- Auditoría de seguridad y revisión de la Ley 19.628 por un abogado.
+- Recuperación de contraseña por un canal distinto de la misma pantalla (ver sección de recuperación).
+
 **Estados de las recomendaciones** (definidos en `js/domain/estados.js`)
 
 | Estado | Qué significa | Quién lo ve |

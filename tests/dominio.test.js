@@ -11,6 +11,7 @@ import { esc } from '../js/ui/componentes.js';
 import { construirPayloadIA, validarRespuestaIA } from '../js/domain/ia.js';
 import { construirPayloadPlanes, validarRespuestaPlanes } from '../js/domain/planes.js';
 import { periodoActual, PERIODO_RESPALDO } from '../js/domain/periodo.js';
+import * as Acceso from '../js/domain/servicios.js';
 import { sesionVencida, MINUTOS_INACTIVIDAD } from '../js/core/sesion.js';
 import { evaluarReglas, ultimasNotas } from '../js/domain/rules.js';
 import { construirInforme, aCSV, promedio, porcentajeAsistencia, filtrarInforme, resumenInforme } from '../js/domain/reports.js';
@@ -674,4 +675,319 @@ test('reglas: una regla sin aprobación no se puede activar ni desactivar', asyn
   assert.equal(almacen.buscar('reglas', 'reg-3').activa, true, 'sin cambios');
   // Una regla aprobada sí se puede desactivar.
   assert.equal(S.alternarRegla(docente, almacen, 'reg-1').activa, false);
+});
+
+// ---------- Administración de usuarios (tarea 3.6.2) ----------
+
+const datosEstudiante = (extra = {}) => ({
+  nombre: 'Lucía Pérez', correo: 'lucia.perez@edured.cl', rol: 'estudiante', cursoIds: ['cur-4a'], ...extra,
+});
+
+test('usuarios: el directivo crea una cuenta con contraseña temporal que debe cambiar al ingresar', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const { usuario, passwordTemporal } = await S.crearUsuario(directiva, almacen, datosEstudiante());
+  assert.equal(usuario.establecimientoId, 'est-urbano');
+  assert.equal(usuario.debeCambiarPassword, true);
+  assert.equal(usuario.activo, true);
+  assert.equal(passwordTemporal.length, 10);
+  assert.match(passwordTemporal, /[a-z]/);
+  assert.match(passwordTemporal, /\d/);
+  // La contraseña temporal sirve para ingresar una vez; la guardada nunca es la temporal en claro.
+  assert.equal((await iniciarSesion(almacen, 'lucia.perez@edured.cl', passwordTemporal)).id, usuario.id);
+  assert.notEqual(usuario.passwordHash, passwordTemporal);
+});
+
+test('usuarios: docentes y estudiantes no pueden crear cuentas', async () => {
+  const almacen = await crearAlmacen();
+  await assert.rejects(S.crearUsuario(usuarioDe(almacen, 'usr-docente'), almacen, datosEstudiante()), PermisoDenegadoError);
+  await assert.rejects(S.crearUsuario(usuarioDe(almacen, 'usr-est-ana'), almacen, datosEstudiante()), PermisoDenegadoError);
+  assert.equal(almacen.filtrar('usuarios', (u) => u.correo === 'lucia.perez@edured.cl').length, 0);
+});
+
+test('usuarios: correo único (sin importar mayúsculas), correo válido y rol válido en el servicio', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ correo: 'ANA@edured.cl' })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ correo: 'sin-arroba' })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ rol: 'profesor' })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ nombre: '   ' })), ValidationError);
+});
+
+test('usuarios: un estudiante solo se vincula a un curso de su propio establecimiento', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  // cur-4r es de la escuela rural: la directiva urbana no puede matricular ahí.
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ cursoIds: ['cur-4r'] })), ValidationError);
+  await assert.rejects(S.crearUsuario(directiva, almacen, datosEstudiante({ cursoIds: [] })), ValidationError);
+});
+
+test('usuarios: un apoderado puede tener varios apoderados y solo se vincula con estudiantes de su establecimiento', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const padre = await S.crearUsuario(directiva, almacen, {
+    nombre: 'Jorge Quilodrán', correo: 'jorge.quilodran@edured.cl', rol: 'apoderado', estudianteIds: ['usr-est-ana'],
+  });
+  const apoderados = almacen.filtrar('usuarios', (u) => u.rol === 'apoderado' && u.estudianteIds.includes('usr-est-ana'));
+  assert.equal(apoderados.length, 2, 'madre y padre vinculados a la misma estudiante');
+  assert.deepEqual(estudiantesVisibles(padre.usuario, almacen).map((e) => e.id), ['usr-est-ana']);
+  await assert.rejects(
+    S.crearUsuario(directiva, almacen, { nombre: 'X', correo: 'x@edured.cl', rol: 'apoderado', estudianteIds: ['usr-est-valentina'] }),
+    ValidationError,
+  );
+});
+
+test('usuarios: el docente edita nombre y correo solo de estudiantes de sus cursos', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const editada = S.editarUsuario(docente, almacen, 'usr-est-ana', { nombre: 'Ana María Quilodrán' });
+  assert.equal(editada.nombre, 'Ana María Quilodrán');
+  // Valentina es de la escuela rural: fuera del alcance del docente urbano.
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-est-valentina', { nombre: 'X' }), PermisoDenegadoError);
+  // El docente no edita a otros docentes ni a apoderados.
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-docente-rural', { nombre: 'X' }), PermisoDenegadoError);
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-apoderada-ana', { nombre: 'X' }), PermisoDenegadoError);
+});
+
+test('usuarios: el docente no cambia cursos, roles ni vínculos; solo el directivo', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-est-ana', { cursoIds: ['cur-4b'] }), PermisoDenegadoError);
+  assert.throws(() => S.editarUsuario(docente, almacen, 'usr-est-ana', { rol: 'docente' }), PermisoDenegadoError);
+  assert.equal(almacen.buscar('usuarios', 'usr-est-ana').cursoIds[0], 'cur-4a', 'sin cambios');
+  // El directivo sí puede cambiar el curso.
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  assert.deepEqual(S.editarUsuario(directiva, almacen, 'usr-est-ana', { cursoIds: ['cur-4b'] }).cursoIds, ['cur-4b']);
+});
+
+test('usuarios: editar valida correo único y nombre no vacío', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  assert.throws(() => S.editarUsuario(directiva, almacen, 'usr-est-ana', { correo: 'benjamin@edured.cl' }), ValidationError);
+  assert.throws(() => S.editarUsuario(directiva, almacen, 'usr-est-ana', { nombre: '  ' }), ValidationError);
+  // Mantener su propio correo no es un duplicado.
+  assert.equal(S.editarUsuario(directiva, almacen, 'usr-est-ana', { correo: 'ana@edured.cl' }).correo, 'ana@edured.cl');
+});
+
+test('usuarios: el directivo da de baja solo de su establecimiento; la cuenta no entra y sus datos se conservan', async () => {
+  const almacen = await crearAlmacen();
+  const docente = usuarioDe(almacen, 'usr-docente');
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  assert.throws(() => S.darDeBajaUsuario(docente, almacen, 'usr-est-ana'), PermisoDenegadoError);
+  assert.throws(() => S.darDeBajaUsuario(directiva, almacen, 'usr-docente-rural'), PermisoDenegadoError);
+  assert.throws(() => S.darDeBajaUsuario(directiva, almacen, 'usr-directiva'), ValidationError, 'no a sí misma');
+
+  const notasAntes = almacen.filtrar('resultados', (r) => r.estudianteId === 'usr-est-ana').length;
+  assert.equal(S.darDeBajaUsuario(directiva, almacen, 'usr-est-ana').activo, false);
+  await assert.rejects(iniciarSesion(almacen, 'ana@edured.cl', 'demo1234'), CredencialesInvalidasError);
+  assert.equal(almacen.filtrar('resultados', (r) => r.estudianteId === 'usr-est-ana').length, notasAntes, 'las notas se conservan');
+  assert.throws(() => S.darDeBajaUsuario(directiva, almacen, 'usr-est-ana'), ValidationError, 'no se da de baja dos veces');
+});
+
+test('usuarios: la contraseña temporal se cambia y el cambio obligatorio se cierra', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const { usuario, passwordTemporal } = await S.crearUsuario(directiva, almacen, datosEstudiante());
+  const cuenta = almacen.buscar('usuarios', usuario.id);
+  await S.cambiarPassword(cuenta, almacen, { actual: passwordTemporal, nueva: 'nueva2026', confirmacion: 'nueva2026' });
+  const despues = almacen.buscar('usuarios', usuario.id);
+  assert.equal(despues.debeCambiarPassword, false);
+  assert.equal((await iniciarSesion(almacen, 'lucia.perez@edured.cl', 'nueva2026')).id, usuario.id);
+});
+
+test('usuarios: la contraseña nueva debe ser fuerte y no contener la parte inicial del correo', async () => {
+  const almacen = await crearAlmacen();
+  const ana = usuarioDe(almacen, 'usr-est-ana');
+  await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'solodeletras', confirmacion: 'solodeletras' }), ValidationError);
+  await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'corta1', confirmacion: 'corta1' }), ValidationError);
+  await assert.rejects(S.cambiarPassword(ana, almacen, { actual: 'demo1234', nueva: 'ana202601', confirmacion: 'ana202601' }), ValidationError);
+});
+
+// ---------- Recuperación de contraseña (tarea 3.6.1) ----------
+
+test('recuperación: solo el directivo genera el código, de una cuenta de su establecimiento', async () => {
+  const almacen = await crearAlmacen();
+  await assert.rejects(S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-docente'), almacen, 'usr-est-ana'), PermisoDenegadoError);
+  await assert.rejects(S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-est-ana'), almacen, 'usr-est-ana'), PermisoDenegadoError);
+  await assert.rejects(S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-valentina'), PermisoDenegadoError);
+
+  const { codigo, expiraEn } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana');
+  assert.match(codigo, /^\d{6}$/);
+  assert.ok(Date.parse(expiraEn) - Date.now() > 14 * 60 * 1000 && Date.parse(expiraEn) - Date.now() <= 15 * 60 * 1000);
+  // El código no se guarda en claro.
+  assert.equal(JSON.stringify(almacen.todos('codigosRecuperacion')).includes(codigo), false);
+});
+
+test('recuperación: con el código correcto la contraseña cambia y el código queda usado', async () => {
+  const almacen = await crearAlmacen();
+  const { codigo } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana');
+  await S.restablecerPassword(almacen, { correo: 'ANA@edured.cl', codigo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' });
+  assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'nuevaClave2026')).id, 'usr-est-ana');
+  await assert.rejects(iniciarSesion(almacen, 'ana@edured.cl', 'demo1234'), CredencialesInvalidasError);
+  // Un código usado no sirve otra vez.
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'otraClave2026', confirmacion: 'otraClave2026' }),
+    ValidationError,
+  );
+});
+
+test('recuperación: un código vencido no sirve', async () => {
+  const almacen = await crearAlmacen();
+  const hace16 = Date.now() - 16 * 60 * 1000;
+  const { codigo } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana', { ahora: hace16 });
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+    /venció/,
+  );
+  assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'demo1234')).id, 'usr-est-ana', 'la contraseña no cambió');
+});
+
+test('recuperación: una contraseña débil se rechaza y no gasta el código', async () => {
+  const almacen = await crearAlmacen();
+  const { codigo } = await S.generarCodigoRecuperacion(usuarioDe(almacen, 'usr-directiva'), almacen, 'usr-est-ana');
+  const intento = (nueva) => S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva, confirmacion: nueva });
+  await assert.rejects(intento('solodeletras'), ValidationError);
+  await assert.rejects(intento('corta1'), ValidationError);
+  await assert.rejects(intento('ana202601'), ValidationError, 'no puede contener la parte inicial del correo');
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'buena2026', confirmacion: 'otra2026' }),
+    ValidationError,
+  );
+  // Después de los intentos débiles, el código sigue sirviendo con una contraseña buena.
+  await S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo, nueva: 'buena2026', confirmacion: 'buena2026' });
+  assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'buena2026')).id, 'usr-est-ana');
+});
+
+test('recuperación: un código nuevo invalida el anterior; cinco intentos fallidos bloquean el código', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const primero = (await S.generarCodigoRecuperacion(directiva, almacen, 'usr-est-ana')).codigo;
+  const segundo = (await S.generarCodigoRecuperacion(directiva, almacen, 'usr-est-ana')).codigo;
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: primero, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+    ValidationError,
+  );
+  const erroneo = segundo === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i += 1) {
+    await assert.rejects(
+      S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: erroneo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+      ValidationError,
+    );
+  }
+  // Tras cinco intentos fallidos, ni siquiera el código correcto sirve.
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: segundo, nueva: 'nuevaClave2026', confirmacion: 'nuevaClave2026' }),
+    ValidationError,
+  );
+});
+
+test('recuperación: el mensaje es el mismo si el correo no existe, y una cuenta de baja no se recupera', async () => {
+  const almacen = await crearAlmacen();
+  const directiva = usuarioDe(almacen, 'usr-directiva');
+  const sinCuenta = await S.restablecerPassword(almacen, { correo: 'nadie@edured.cl', codigo: '123456', nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }).catch((e) => e.message);
+  const codigoMalo = await S.restablecerPassword(almacen, { correo: 'ana@edured.cl', codigo: '123456', nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }).catch((e) => e.message);
+  assert.equal(sinCuenta, codigoMalo, 'no revela si el correo existe');
+
+  const { codigo } = await S.generarCodigoRecuperacion(directiva, almacen, 'usr-est-benjamin');
+  S.darDeBajaUsuario(directiva, almacen, 'usr-est-benjamin');
+  await assert.rejects(
+    S.restablecerPassword(almacen, { correo: 'benjamin@edured.cl', codigo, nueva: 'nuevaClave1', confirmacion: 'nuevaClave1' }),
+    ValidationError,
+  );
+});
+
+// ---------- Límite de intentos en el ingreso ----------
+
+const MIN = 60 * 1000;
+
+test('ingreso: cinco fallos seguidos bloquean la cuenta; la clave correcta tampoco entra hasta que pase el tiempo', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + MIN }), Acceso.BloqueoLoginError);
+  await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + 14 * MIN }), Acceso.BloqueoLoginError);
+});
+
+test('ingreso: la cuenta se desbloquea al vencer el tiempo', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  const usuario = await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + Acceso.BLOQUEO_CUENTA_MINUTOS * MIN + 1 });
+  assert.equal(usuario.id, 'usr-est-ana');
+});
+
+test('ingreso: un ingreso correcto reinicia el contador de fallos', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA - 1; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora });
+  // Cuatro fallos más no bloquean: el contador empezó de cero.
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA - 1; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }), CredencialesInvalidasError);
+  }
+  assert.equal((await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora })).id, 'usr-est-ana');
+});
+
+test('ingreso: veinte fallos en quince minutos bloquean el equipo para cualquier cuenta', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_EQUIPO; i += 1) {
+    // Una cuenta distinta en cada intento: ninguna llega a su propio límite.
+    await assert.rejects(Acceso.ingresar(almacen, `intruso${i}@edured.cl`, 'clave-mala', { ahora }), CredencialesInvalidasError);
+  }
+  await assert.rejects(Acceso.ingresar(almacen, 'benjamin@edured.cl', 'demo1234', { ahora }), Acceso.BloqueoLoginError);
+  await assert.rejects(Acceso.ingresar(almacen, 'docente@edured.cl', 'demo1234', { ahora: ahora + 14 * MIN }), Acceso.BloqueoLoginError);
+  assert.equal((await Acceso.ingresar(almacen, 'docente@edured.cl', 'demo1234', { ahora: ahora + Acceso.BLOQUEO_EQUIPO_MINUTOS * MIN + 1 })).id, 'usr-docente');
+});
+
+test('ingreso: los fallos que pasan de la ventana de quince minutos no cuentan para el equipo', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_EQUIPO - 1; i += 1) {
+    await assert.rejects(Acceso.ingresar(almacen, `intruso${i}@edured.cl`, 'clave-mala', { ahora }), CredencialesInvalidasError);
+  }
+  // Un fallo más, dieciséis minutos después: los anteriores ya no cuentan.
+  await assert.rejects(Acceso.ingresar(almacen, 'intruso-final@edured.cl', 'clave-mala', { ahora: ahora + 16 * MIN }), CredencialesInvalidasError);
+  assert.equal((await Acceso.ingresar(almacen, 'ana@edured.cl', 'demo1234', { ahora: ahora + 16 * MIN })).id, 'usr-est-ana');
+});
+
+test('ingreso: la cuenta inexistente y la contraseña incorrecta reciben el mismo mensaje y no revelan intentos restantes', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  const inexistente = await Acceso.ingresar(almacen, 'nadie@edured.cl', 'x', { ahora }).catch((e) => e.message);
+  const incorrecta = await Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }).catch((e) => e.message);
+  assert.equal(inexistente, incorrecta);
+  assert.equal(incorrecta, 'Correo o contraseña incorrectos.');
+  await Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }).catch(() => {});
+  const tercera = await Acceso.ingresar(almacen, 'ana@edured.cl', 'mala-clave', { ahora }).catch((e) => e.message);
+  assert.equal(tercera, incorrecta, 'no dice cuántos intentos quedan');
+});
+
+test('ingreso: el bloqueo de cuenta inexistente tiene el mismo mensaje que el de una cuenta real', async () => {
+  const almacen = await crearAlmacen();
+  const ahora = Date.now();
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await Acceso.ingresar(almacen, 'nadie@edured.cl', 'x', { ahora }).catch(() => {});
+  }
+  const bloqueoInexistente = await Acceso.ingresar(almacen, 'nadie@edured.cl', 'x', { ahora }).catch((e) => e.message);
+  for (let i = 0; i < Acceso.MAX_INTENTOS_CUENTA; i += 1) {
+    await Acceso.ingresar(almacen, 'ana@edured.cl', 'x', { ahora }).catch(() => {});
+  }
+  const bloqueoReal = await Acceso.ingresar(almacen, 'ana@edured.cl', 'x', { ahora }).catch((e) => e.message);
+  assert.equal(bloqueoInexistente, Acceso.MENSAJE_BLOQUEO_LOGIN);
+  assert.equal(bloqueoReal, Acceso.MENSAJE_BLOQUEO_LOGIN);
+});
+
+test('ingreso: los límites están en constantes exportadas', () => {
+  assert.equal(Acceso.MAX_INTENTOS_CUENTA, 5);
+  assert.equal(Acceso.BLOQUEO_CUENTA_MINUTOS, 15);
+  assert.equal(Acceso.MAX_INTENTOS_EQUIPO, 20);
+  assert.equal(Acceso.VENTANA_EQUIPO_MINUTOS, 15);
+  assert.equal(Acceso.BLOQUEO_EQUIPO_MINUTOS, 15);
 });

@@ -54,6 +54,8 @@ export class Usuario extends Entidad {
     this.passwordHash = datos.passwordHash;
     this.salt = datos.salt;
     this.activo = datos.activo ?? true;
+    // Las cuentas nuevas entran con una contraseña temporal: la persona debe cambiarla al ingresar.
+    this.debeCambiarPassword = datos.debeCambiarPassword ?? false;
     this.validar();
   }
 
@@ -216,6 +218,38 @@ export class HistorialNota extends Entidad {
   }
 }
 
+// Contador de intentos de ingreso. Vive solo en este equipo: no se sincroniza.
+export class IntentoLogin extends Entidad {
+  constructor(datos = {}) {
+    super(datos);
+    this.id = datos.id;
+    this.fallosSeguidos = datos.fallosSeguidos ?? 0;
+    this.fallosEquipo = datos.fallosEquipo ?? [];
+    this.bloqueadoHasta = datos.bloqueadoHasta ?? null;
+    if (!this.id) throw new ValidationError('El registro de intentos necesita identificador.');
+  }
+}
+
+// Código de recuperación de contraseña. Se guarda solo su hash, nunca el código.
+export class CodigoRecuperacion extends Entidad {
+  constructor(datos = {}) {
+    super(datos);
+    this.usuarioId = datos.usuarioId;
+    this.hashCodigo = datos.hashCodigo;
+    this.salt = datos.salt;
+    this.expiraEn = datos.expiraEn;
+    this.usado = datos.usado ?? false;
+    this.intentos = datos.intentos ?? 0;
+    this.creadoPor = datos.creadoPor ?? null;
+    this.validar();
+  }
+
+  validar() {
+    if (!this.usuarioId || !this.hashCodigo || !this.salt) throw new ValidationError('Código de recuperación incompleto.');
+    if (!this.expiraEn || Number.isNaN(Date.parse(this.expiraEn))) throw new ValidationError('Fecha de vencimiento inválida.');
+  }
+}
+
 export class Regla extends Entidad {
   constructor(datos = {}) {
     super(datos);
@@ -274,6 +308,8 @@ export const COLECCIONES = {
   resultados: Resultado,
   historialNotas: HistorialNota,
   planes: PlanMejora,
+  codigosRecuperacion: CodigoRecuperacion,
+  intentosLogin: IntentoLogin,
   reglas: Regla,
   recomendaciones: Recomendacion,
 };
