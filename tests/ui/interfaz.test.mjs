@@ -73,10 +73,10 @@ const saltar = (nombre) => (disponible ? nombre : `${nombre} (omitida: no se enc
 
 test(saltar('cada rol ve solo los menús que le corresponden'), { skip: !disponible }, async () => {
   const esperado = {
-    'docente@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Ayuda'],
+    'docente@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Usuarios', 'Ayuda'],
     'ana@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Ayuda'],
     'apoderada@edured.cl': ['Inicio', 'Biblioteca', 'Seguimiento', 'Informes', 'Mi cuenta', 'Ayuda'],
-    'directiva@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Informes', 'Mi cuenta', 'Ayuda'],
+    'directiva@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Informes', 'Mi cuenta', 'Usuarios', 'Ayuda'],
   };
   for (const [correo, menus] of Object.entries(esperado)) {
     const { page, cerrar } = await nuevaSesionDeNavegador();
@@ -204,10 +204,10 @@ test(saltar('sin conexión, una propuesta se guarda en el equipo, sobrevive a re
 // ---------- Fase 4: pruebas funcionales, técnicas y de seguridad ----------
 
 const RUTAS_POR_ROL = {
-  'docente@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'ayuda'],
+  'docente@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'usuarios', 'ayuda'],
   'ana@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'ayuda'],
   'apoderada@edured.cl': ['inicio', 'biblioteca', 'seguimiento', 'informes', 'cuenta', 'ayuda'],
-  'directiva@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'informes', 'cuenta', 'ayuda'],
+  'directiva@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'informes', 'cuenta', 'usuarios', 'ayuda'],
 };
 
 test(saltar('funcional: cada vista de cada rol se muestra sin errores ni escapes de consola'), { skip: !disponible }, async () => {
@@ -464,6 +464,134 @@ test(saltar('cerrar sesión pide confirmación y se puede cancelar'), { skip: !d
   await page.waitForSelector('.aviso-central [data-confirmar]');
   await page.click('.aviso-central [data-confirmar]');
   await page.waitForSelector('form[data-form="login"]');
+  await cerrar();
+});
+
+// ---------- Administración de usuarios (tarea 3.6.2) ----------
+
+test(saltar('usuarios: el directivo crea una cuenta y la persona debe cambiar la contraseña temporal al ingresar'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'directiva@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
+  await page.type('form[data-form="crearUsuario"] input[name="nombre"]', 'Lucía Pérez');
+  await page.type('form[data-form="crearUsuario"] input[name="correo"]', 'lucia.perez@edured.cl');
+  await page.select('form[data-form="crearUsuario"] select[name="cursoIds"]', 'cur-4a');
+  await page.click('form[data-form="crearUsuario"] button[type="submit"]');
+  await page.waitForSelector('.aviso-central');
+  const texto = await page.$eval('.aviso-central', (el) => el.innerText);
+  const temporal = texto.match(/Contraseña temporal: (\S+)\./)?.[1];
+  assert.ok(temporal && temporal.length === 10, 'la contraseña temporal se muestra una vez');
+  await page.click('.aviso-central [data-cerrar-aviso]');
+
+  // Primer ingreso: la app pide crear la contraseña antes del menú, así que no usamos entrar().
+  // El botón de la barra inferior de la sidebar queda al borde de la ventana: se dispara el clic en la página.
+  await page.evaluate(() => document.querySelector('button[data-action="cerrarSesion"]').click());
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForSelector('form[data-form="login"]');
+  await sleep(300); // el login se vuelve a dibujar al cambiar de ruta; esperamos a que termine
+  await page.type('input[name="correo"]', 'lucia.perez@edured.cl');
+  await page.type('input[name="password"]', temporal);
+  await page.click('form[data-form="login"] button[type="submit"]');
+  await page.waitForSelector('form[data-form="cambioObligatorio"]');
+  assert.equal(await page.$eval('.login-form h2', (el) => el.textContent), 'Crea tu contraseña');
+  await page.type('form[data-form="cambioObligatorio"] input[name="actual"]', temporal);
+  await page.type('form[data-form="cambioObligatorio"] input[name="nueva"]', 'nuevaClave2026');
+  await page.type('form[data-form="cambioObligatorio"] input[name="confirmacion"]', 'nuevaClave2026');
+  await page.click('form[data-form="cambioObligatorio"] button[type="submit"]');
+  await page.waitForSelector('.barra-lateral');
+  await cerrar();
+});
+
+test(saltar('usuarios: el docente edita a una estudiante y el directivo da de baja una cuenta con confirmación'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'docente@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.click('button[data-action="editarUsuario"][data-id="usr-est-ana"]');
+  await page.waitForSelector('form[data-form="editarUsuario"]');
+  await page.click('form[data-form="editarUsuario"] input[name="nombre"]', { clickCount: 3 });
+  await page.type('form[data-form="editarUsuario"] input[name="nombre"]', 'Ana María Quilodrán');
+  await page.click('form[data-form="editarUsuario"] button[type="submit"]');
+  await page.waitForFunction(() => document.querySelector('#vista').innerText.includes('Ana María Quilodrán'));
+
+  await cambiarCuenta(page, 'directiva@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.click('button[data-action="darDeBajaUsuario"][data-id="usr-est-benjamin"]');
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('dada de baja')));
+  await cerrar();
+});
+
+// ---------- Recuperación de contraseña (tarea 3.6.1) ----------
+
+test(saltar('recuperación: el directivo entrega un código y la estudiante cambia su contraseña en el login'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'directiva@edured.cl');
+  await irA(page, '#/usuarios');
+  await page.click('button[data-action="generarCodigoRecuperacion"][data-id="usr-est-ana"]');
+  await page.waitForSelector('.aviso-central');
+  const texto = await page.$eval('.aviso-central', (el) => el.innerText);
+  const codigo = texto.match(/Código de recuperación para [^:]+: (\d{6})\./)?.[1];
+  assert.ok(codigo, 'el código aparece en pantalla solo para el directivo');
+  await page.click('.aviso-central [data-cerrar-aviso]');
+
+  await page.evaluate(() => document.querySelector('button[data-action="cerrarSesion"]').click());
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
+  await page.waitForSelector('button[data-action="mostrarRecuperacion"]');
+  await sleep(300); // el login se vuelve a dibujar al cambiar de ruta; esperamos a que termine
+  await page.click('button[data-action="mostrarRecuperacion"]');
+  await page.waitForSelector('form[data-form="restablecer"]');
+  await page.type('form[data-form="restablecer"] input[name="correo"]', 'ana@edured.cl');
+  await page.type('form[data-form="restablecer"] input[name="codigo"]', codigo);
+  await page.type('form[data-form="restablecer"] input[name="nueva"]', 'nuevaClave2026');
+  await page.type('form[data-form="restablecer"] input[name="confirmacion"]', 'nuevaClave2026');
+  await page.click('form[data-form="restablecer"] button[type="submit"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Contraseña actualizada')));
+
+  await sleep(300);
+  await page.type('form[data-form="login"] input[name="correo"]', 'ana@edured.cl');
+  await page.type('form[data-form="login"] input[name="password"]', 'nuevaClave2026');
+  await page.click('form[data-form="login"] button[type="submit"]');
+  await page.waitForSelector('.barra-lateral');
+  await cerrar();
+});
+
+// ---------- Límite de intentos en el ingreso ----------
+
+test(saltar('ingreso: cinco fallos bloquean la cuenta y el ingreso correcto espera a que pase el tiempo'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  // Reloj de la prueba: se puede adelantar para simular que pasan minutos.
+  await page.evaluate(() => {
+    window.__desfase = 0;
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + window.__desfase;
+  });
+  const intentar = async (clave) => {
+    await page.$eval('form[data-form="login"] input[name="password"]', (el) => { el.value = ''; });
+    await page.$eval('form[data-form="login"] input[name="correo"]', (el) => { el.value = 'ana@edured.cl'; });
+    await page.type('form[data-form="login"] input[name="password"]', clave);
+    await page.click('form[data-form="login"] button[type="submit"]');
+    await sleep(250);
+    return page.$eval('#error-login', (el) => el.textContent);
+  };
+  await page.waitForSelector('form[data-form="login"]');
+
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(await intentar('mala-clave'), 'Correo o contraseña incorrectos.');
+  }
+  // El quinto fallo ya bloquea: la clave correcta tampoco entra.
+  assert.match(await intentar('demo1234'), /Demasiados intentos fallidos/);
+  assert.equal(await page.$('.barra-lateral'), null);
+
+  // Pasan dieciséis minutos: el ingreso correcto vuelve a funcionar.
+  await page.evaluate(() => { window.__desfase = 16 * 60 * 1000; });
+  await page.$eval('form[data-form="login"] input[name="password"]', (el) => { el.value = ''; });
+  await page.type('form[data-form="login"] input[name="password"]', 'demo1234');
+  await page.click('form[data-form="login"] button[type="submit"]');
+  await page.waitForSelector('.barra-lateral');
   await cerrar();
 });
 

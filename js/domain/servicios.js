@@ -2,7 +2,10 @@
 
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } from '../core/rbac.js';
-import { derivarHash, generarSalt } from '../core/auth.js';
+import {
+  iniciarSesion, CredencialesInvalidasError, derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, generarCodigo, LARGO_MINIMO_PASSWORD,
+} from '../core/auth.js';
+
 import { ValidationError } from './models.js';
 import { periodoActual } from './periodo.js';
 import { evaluarReglas } from './rules.js';
@@ -16,7 +19,7 @@ import {
 
 // ---------- Cuenta ----------
 
-export const LARGO_MINIMO_PASSWORD = 8;
+export { LARGO_MINIMO_PASSWORD };
 
 // Cualquier usuario activo cambia su propia contraseña; nunca se guarda en claro.
 export async function cambiarPassword(usuario, almacen, { actual, nueva, confirmacion }) {
@@ -26,13 +29,140 @@ export async function cambiarPassword(usuario, almacen, { actual, nueva, confirm
     throw new ValidationError('La contraseña actual no es correcta.');
   }
   if (nueva !== confirmacion) throw new ValidationError('La nueva contraseña no coincide con la confirmación.');
-  if (nueva.length < LARGO_MINIMO_PASSWORD) {
-    throw new ValidationError(`La nueva contraseña debe tener al menos ${LARGO_MINIMO_PASSWORD} caracteres.`);
-  }
+  const motivo = errorFortaleza(nueva, cuenta.correo);
+  if (motivo) throw new ValidationError(motivo);
   if (nueva === actual) throw new ValidationError('La nueva contraseña debe ser distinta de la actual.');
   const salt = await generarSalt();
   const passwordHash = await derivarHash(nueva, salt);
-  return almacen.actualizar('usuarios', usuario.id, { salt, passwordHash });
+  // Cambiar la contraseña también cierra el cambio obligatorio de primer ingreso.
+  return almacen.actualizar('usuarios', usuario.id, { salt, passwordHash, debeCambiarPassword: false });
+}
+
+// ---------- Administración de usuarios ----------
+// Altas y bajas: solo el directivo. Docentes editan a sus estudiantes (nombre y correo).
+// Todas las validaciones viven aquí, no solo en la interfaz.
+
+const ROLES_VALIDOS = ['estudiante', 'apoderado', 'docente', 'directivo'];
+
+function validarCorreo(almacen, correo, ignorarId = null) {
+  const normal = String(correo ?? '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+$/.test(normal)) throw new ValidationError('Correo inválido.');
+  if (almacen.filtrar('usuarios', (u) => u.correo === normal && u.id !== ignorarId).length) {
+    throw new ValidationError('Ya existe un usuario con ese correo.');
+  }
+  return normal;
+}
+
+// Comprueba que rol, cursos y apoderados sean coherentes con el establecimiento.
+function validarVinculos(almacen, establecimientoId, { rol, cursoIds = [], estudianteIds = [] }) {
+  if (!ROLES_VALIDOS.includes(rol)) throw new ValidationError(`Rol no válido: ${rol}.`);
+  const cursos = almacen.todos('cursos').filter((c) => c.establecimientoId === establecimientoId).map((c) => c.id);
+  if (rol === 'estudiante' && (cursoIds.length !== 1 || !cursos.includes(cursoIds[0]))) {
+    throw new ValidationError('Un estudiante necesita un curso de su establecimiento.');
+  }
+  if (rol === 'docente' && (cursoIds.length === 0 || cursoIds.some((id) => !cursos.includes(id)))) {
+    throw new ValidationError('Un docente necesita cursos de su establecimiento.');
+  }
+  if (rol === 'apoderado') {
+    const estudiantes = almacen.todos('usuarios')
+      .filter((u) => u.rol === 'estudiante' && u.establecimientoId === establecimientoId).map((u) => u.id);
+    if (estudianteIds.some((id) => !estudiantes.includes(id))) {
+      throw new ValidationError('Un apoderado solo puede vincularse con estudiantes de su establecimiento.');
+    }
+  }
+}
+
+function usuarioDelEstablecimiento(usuario, almacen, id) {
+  const objetivo = almacen.buscar('usuarios', id);
+  if (!objetivo) throw new ValidationError('Usuario no encontrado.');
+  if (objetivo.establecimientoId !== usuario.establecimientoId) {
+    throw new PermisoDenegadoError('Ese usuario pertenece a otro establecimiento.');
+  }
+  return objetivo;
+}
+
+// Crea una cuenta con contraseña temporal. La devuelve una sola vez para entregarla en persona.
+export async function crearUsuario(usuario, almacen, datos) {
+  exigir(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const correo = validarCorreo(almacen, datos.correo);
+  const nombre = String(datos.nombre ?? '').trim();
+  if (!nombre) throw new ValidationError('El usuario necesita nombre.');
+  const cursoIds = [...(datos.cursoIds ?? [])];
+  const estudianteIds = [...(datos.estudianteIds ?? [])];
+  validarVinculos(almacen, usuario.establecimientoId, { rol: datos.rol, cursoIds, estudianteIds });
+
+  const temporal = generarPasswordTemporal();
+  const salt = await generarSalt();
+  const passwordHash = await derivarHash(temporal, salt);
+  const nuevo = almacen.insertar('usuarios', {
+    nombre,
+    correo,
+    rol: datos.rol,
+    establecimientoId: usuario.establecimientoId,
+    cursoIds: ['estudiante', 'docente'].includes(datos.rol) ? cursoIds : [],
+    estudianteIds: datos.rol === 'apoderado' ? estudianteIds : [],
+    salt,
+    passwordHash,
+    activo: true,
+    debeCambiarPassword: true,
+  });
+  return { usuario: nuevo, passwordTemporal: temporal };
+}
+
+// Edita datos de una cuenta. El docente solo cambia nombre y correo de sus estudiantes.
+export function editarUsuario(usuario, almacen, id, cambios) {
+  const objetivo = usuarioDelEstablecimiento(usuario, almacen, id);
+  const esDirectivo = puede(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const actualizaciones = {};
+
+  if (!esDirectivo) {
+    exigir(usuario, PERMISOS.USUARIOS_EDITAR_ESTUDIANTES);
+    if (objetivo.rol !== 'estudiante' || !estudiantesVisibles(usuario, almacen).some((e) => e.id === objetivo.id)) {
+      throw new PermisoDenegadoError('Solo puedes editar a los estudiantes de tus cursos.');
+    }
+    if (['rol', 'cursoIds', 'estudianteIds'].some((campo) => cambios[campo] !== undefined)) {
+      throw new PermisoDenegadoError('Solo el directivo cambia cursos, roles o vínculos.');
+    }
+  }
+
+  if (cambios.nombre !== undefined) {
+    const nombre = String(cambios.nombre).trim();
+    if (!nombre) throw new ValidationError('El nombre no puede quedar vacío.');
+    actualizaciones.nombre = nombre;
+  }
+  if (cambios.correo !== undefined) actualizaciones.correo = validarCorreo(almacen, cambios.correo, objetivo.id);
+
+  if (esDirectivo) {
+    if (cambios.rol !== undefined && cambios.rol !== objetivo.rol) {
+      throw new ValidationError('El rol no se cambia después de crear el usuario.');
+    }
+    const vinculos = {
+      rol: objetivo.rol,
+      cursoIds: cambios.cursoIds ?? objetivo.cursoIds,
+      estudianteIds: cambios.estudianteIds ?? objetivo.estudianteIds,
+    };
+    if (cambios.cursoIds !== undefined || cambios.estudianteIds !== undefined) {
+      validarVinculos(almacen, usuario.establecimientoId, vinculos);
+      if (cambios.cursoIds !== undefined && ['estudiante', 'docente'].includes(objetivo.rol)) {
+        actualizaciones.cursoIds = [...cambios.cursoIds];
+      }
+      if (cambios.estudianteIds !== undefined && objetivo.rol === 'apoderado') {
+        actualizaciones.estudianteIds = [...cambios.estudianteIds];
+      }
+    }
+  }
+
+  if (Object.keys(actualizaciones).length === 0) return objetivo;
+  return almacen.actualizar('usuarios', id, actualizaciones);
+}
+
+// Baja lógica: la cuenta deja de poder entrar, pero notas, asistencia y planes se conservan.
+export function darDeBajaUsuario(usuario, almacen, id) {
+  exigir(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const objetivo = usuarioDelEstablecimiento(usuario, almacen, id);
+  if (objetivo.id === usuario.id) throw new ValidationError('No puedes dar de baja tu propia cuenta.');
+  if (!objetivo.activo) throw new ValidationError('El usuario ya está dado de baja.');
+  return almacen.actualizar('usuarios', id, { activo: false });
 }
 
 // ---------- Biblioteca de recursos ----------
@@ -372,4 +502,146 @@ export function revisarPlan(usuario, almacen, planId, decision) {
 export function planesDeEstudiante(usuario, almacen) {
   if (usuario.rol !== 'estudiante') return [];
   return almacen.filtrar('planes', (p) => p.estudianteId === usuario.id && p.estado === ESTADO_APROBADO);
+}
+
+// ---------- Recuperación de contraseña ----------
+// Sin correos reales: el directivo genera el código y lo entrega en persona.
+// El código vence, sirve una sola vez y se bloquea tras varios intentos fallidos.
+
+export const MINUTOS_CODIGO_RECUPERACION = 15;
+export const MAX_INTENTOS_CODIGO = 5;
+
+// Solo el directivo genera el código, para una cuenta de su establecimiento.
+export async function generarCodigoRecuperacion(usuario, almacen, usuarioId, { ahora = Date.now() } = {}) {
+  exigir(usuario, PERMISOS.RECUPERACION_GENERAR);
+  const objetivo = usuarioDelEstablecimiento(usuario, almacen, usuarioId);
+  if (!objetivo.activo) throw new ValidationError('La cuenta está dada de baja.');
+  // Un código nuevo invalida los anteriores que todavía sirvieran.
+  almacen.filtrar('codigosRecuperacion', (c) => c.usuarioId === usuarioId && !c.usado)
+    .forEach((c) => almacen.actualizar('codigosRecuperacion', c.id, { usado: true }));
+
+  const codigo = generarCodigo();
+  const salt = await generarSalt();
+  const hashCodigo = await derivarHash(codigo, salt);
+  const expiraEn = new Date(ahora + MINUTOS_CODIGO_RECUPERACION * 60 * 1000).toISOString();
+  almacen.insertar('codigosRecuperacion', { usuarioId, hashCodigo, salt, expiraEn, usado: false, creadoPor: usuario.id });
+  return { codigo, expiraEn };
+}
+
+// Cambia la contraseña con un código válido. El mensaje no revela si el correo existe.
+export async function restablecerPassword(almacen, { correo, codigo, nueva, confirmacion }, { ahora = Date.now() } = {}) {
+  const normal = String(correo ?? '').trim().toLowerCase();
+  const cuenta = almacen.filtrar('usuarios', (u) => u.correo === normal)[0];
+  const invalido = () => new ValidationError('Código inválido, vencido o ya usado.');
+  if (!cuenta || !cuenta.activo) throw invalido();
+
+  const vigentes = almacen.filtrar('codigosRecuperacion', (c) => c.usuarioId === cuenta.id);
+  let coincidente = null;
+  for (const c of vigentes) {
+    if ((await derivarHash(String(codigo ?? '').trim(), c.salt)) === c.hashCodigo) coincidente = c;
+  }
+  if (!coincidente) {
+    // Cada intento fallido cuenta contra los códigos activos; al llegar al máximo, se invalidan.
+    const activos = vigentes.filter((c) => !c.usado);
+    activos.forEach((c) => {
+      const intentos = c.intentos + 1;
+      almacen.actualizar('codigosRecuperacion', c.id, intentos >= MAX_INTENTOS_CODIGO
+        ? { intentos, usado: true }
+        : { intentos });
+    });
+    throw invalido();
+  }
+  if (coincidente.usado) throw new ValidationError('Este código ya fue usado. Pide a la directiva uno nuevo.');
+  if (Date.parse(coincidente.expiraEn) <= ahora) {
+    throw new ValidationError('El código venció. Pide a la directiva uno nuevo.');
+  }
+  if (nueva !== confirmacion) throw new ValidationError('La nueva contraseña no coincide con la confirmación.');
+  const motivo = errorFortaleza(nueva, cuenta.correo);
+  if (motivo) throw new ValidationError(motivo);
+
+  // Solo cuando todo es válido, el código queda consumido y la contraseña cambia.
+  almacen.actualizar('codigosRecuperacion', coincidente.id, { usado: true });
+  const salt = await generarSalt();
+  const passwordHash = await derivarHash(nueva, salt);
+  return almacen.actualizar('usuarios', cuenta.id, { salt, passwordHash, debeCambiarPassword: false });
+}
+
+// ---------- Límite de intentos en el ingreso ----------
+// Por cuenta: 5 fallos seguidos bloquean esa cuenta 15 minutos. Un ingreso correcto reinicia el contador.
+// Por equipo: 20 fallos en 15 minutos (sea cual sea la cuenta) bloquean el ingreso desde este equipo 15 minutos.
+// El mensaje es el mismo exista o no la cuenta, y no dice cuántos intentos quedan.
+
+export const MAX_INTENTOS_CUENTA = 5;
+export const BLOQUEO_CUENTA_MINUTOS = 15;
+export const MAX_INTENTOS_EQUIPO = 20;
+export const VENTANA_EQUIPO_MINUTOS = 15;
+export const BLOQUEO_EQUIPO_MINUTOS = 15;
+export const MENSAJE_BLOQUEO_LOGIN = 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentar.';
+
+const MINUTO_MS = 60 * 1000;
+const CLAVE_EQUIPO = 'equipo';
+
+export class BloqueoLoginError extends Error {
+  constructor() {
+    super(MENSAJE_BLOQUEO_LOGIN);
+    this.name = 'BloqueoLoginError';
+  }
+}
+
+function leerIntento(almacen, id) {
+  return almacen.cache.buscar('intentosLogin', id);
+}
+
+function guardarIntento(almacen, id, cambios) {
+  if (leerIntento(almacen, id)) almacen.cache.actualizar('intentosLogin', id, cambios);
+  else almacen.cache.insertar('intentosLogin', { id, ...cambios });
+}
+
+function bloqueadoHasta(registro, ahora) {
+  return Boolean(registro?.bloqueadoHasta) && Date.parse(registro.bloqueadoHasta) > ahora;
+}
+
+function registrarFalloLogin(almacen, correo, ahora) {
+  const cuentaId = `cuenta:${correo}`;
+  const cuenta = leerIntento(almacen, cuentaId);
+  const fallos = (cuenta?.fallosSeguidos ?? 0) + 1;
+  if (fallos >= MAX_INTENTOS_CUENTA) {
+    guardarIntento(almacen, cuentaId, {
+      fallosSeguidos: 0,
+      bloqueadoHasta: new Date(ahora + BLOQUEO_CUENTA_MINUTOS * MINUTO_MS).toISOString(),
+    });
+  } else {
+    guardarIntento(almacen, cuentaId, { fallosSeguidos: fallos, bloqueadoHasta: null });
+  }
+
+  const equipo = leerIntento(almacen, CLAVE_EQUIPO);
+  const desde = ahora - VENTANA_EQUIPO_MINUTOS * MINUTO_MS;
+  const recientes = (equipo?.fallosEquipo ?? []).filter((f) => Date.parse(f) > desde);
+  recientes.push(new Date(ahora).toISOString());
+  if (recientes.length >= MAX_INTENTOS_EQUIPO) {
+    guardarIntento(almacen, CLAVE_EQUIPO, {
+      fallosEquipo: [],
+      bloqueadoHasta: new Date(ahora + BLOQUEO_EQUIPO_MINUTOS * MINUTO_MS).toISOString(),
+    });
+  } else {
+    guardarIntento(almacen, CLAVE_EQUIPO, { fallosEquipo: recientes, bloqueadoHasta: equipo?.bloqueadoHasta ?? null });
+  }
+}
+
+// Único punto de entrada al ingreso desde la interfaz: aplica los límites y luego verifica la contraseña.
+export async function ingresar(almacen, correo, password, { ahora = Date.now() } = {}) {
+  const normal = String(correo ?? '').trim().toLowerCase();
+  if (bloqueadoHasta(leerIntento(almacen, CLAVE_EQUIPO), ahora)) throw new BloqueoLoginError();
+  const cuentaId = `cuenta:${normal}`;
+  if (bloqueadoHasta(leerIntento(almacen, cuentaId), ahora)) throw new BloqueoLoginError();
+
+  try {
+    const usuario = await iniciarSesion(almacen, normal, password);
+    guardarIntento(almacen, cuentaId, { fallosSeguidos: 0, bloqueadoHasta: null });
+    return usuario;
+  } catch (error) {
+    if (!(error instanceof CredencialesInvalidasError)) throw error;
+    registrarFalloLogin(almacen, normal, ahora);
+    throw new CredencialesInvalidasError();
+  }
 }

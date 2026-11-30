@@ -1020,6 +1020,119 @@ export function vistaCuenta(ctx) {
     </div>`;
 }
 
+// ---------- Usuarios (administración) ----------
+
+function vinculosDe(almacen, u) {
+  if (u.rol === 'estudiante') return cursoDe(almacen, u);
+  if (u.rol === 'docente') return u.cursoIds.map((id) => almacen.buscar('cursos', id)?.nombre).filter(Boolean).join(', ') || '—';
+  if (u.rol === 'apoderado') {
+    return u.estudianteIds.map((id) => nombreDe(almacen, id)).join(', ') || '—';
+  }
+  return '—';
+}
+
+function formularioUsuario(almacen, usuario, { editando = null, directivo }) {
+  const cursos = almacen.todos('cursos').filter((c) => c.establecimientoId === usuario.establecimientoId);
+  const estudiantes = almacen.todos('usuarios')
+    .filter((u) => u.rol === 'estudiante' && u.establecimientoId === usuario.establecimientoId && u.activo);
+  const rol = editando?.rol ?? 'estudiante';
+  const seleccion = (lista, valores) => lista.map((o) => `<option value="${esc(o.value)}" ${valores.includes(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+  const cursosSel = editando?.cursoIds ?? [];
+  const estudiantesSel = editando?.estudianteIds ?? [];
+  const cursosOpc = cursos.map((c) => ({ value: c.id, label: c.nombre }));
+  const estudiantesOpc = estudiantes.map((e) => ({ value: e.id, label: `${e.nombre} · ${cursoDe(almacen, e)}` }));
+  const camposAdmin = directivo ? `
+    ${rol === 'apoderado' ? '' : `
+      <label>Cursos (estudiante: uno; docente: los que imparte)
+        <select name="cursoIds" multiple size="3">${seleccion(cursosOpc, cursosSel)}</select>
+      </label>`}
+    ${rol === 'apoderado' || !editando ? `
+      <label>Estudiantes a cargo (solo apoderados)
+        <select name="estudianteIds" multiple size="4">${seleccion(estudiantesOpc, estudiantesSel)}</select>
+      </label>` : ''}` : '';
+
+  return `
+    <form data-form="${editando ? 'editarUsuario' : 'crearUsuario'}" class="grid dos" style="margin-top:1rem">
+      ${editando ? `<input type="hidden" name="id" value="${esc(editando.id)}">` : ''}
+      <label>Nombre<input name="nombre" required maxlength="120" value="${esc(editando?.nombre ?? '')}"></label>
+      <label>Correo<input name="correo" type="email" required value="${esc(editando?.correo ?? '')}"></label>
+      ${editando ? '' : `
+        <label>Rol
+          <select name="rol">${seleccion([
+            { value: 'estudiante', label: 'Estudiante' }, { value: 'apoderado', label: 'Apoderado' },
+            { value: 'docente', label: 'Docente' }, { value: 'directivo', label: 'Equipo directivo' },
+          ], [])}</select>
+        </label>`}
+      ${camposAdmin}
+      <div class="acciones" style="align-self:end">
+        <button class="primario" type="submit">${editando ? 'Guardar cambios' : 'Crear cuenta'}</button>
+        ${editando ? '<button type="button" class="fantasma" data-action="cancelarEdicionUsuario">Cancelar</button>' : ''}
+      </div>
+    </form>`;
+}
+
+export function vistaUsuarios(ctx) {
+  const { usuario, almacen, editandoId } = ctx;
+  const directivo = puede(usuario, PERMISOS.USUARIOS_GESTIONAR);
+  const lista = directivo
+    ? almacen.todos('usuarios').filter((u) => u.establecimientoId === usuario.establecimientoId)
+    : estudiantesVisibles(usuario, almacen);
+  const editando = editandoId ? lista.find((u) => u.id === editandoId) ?? null : null;
+  const puedeEditar = (u) => directivo || (u.rol === 'estudiante' && puede(usuario, PERMISOS.USUARIOS_EDITAR_ESTUDIANTES));
+
+  const filas = lista.slice().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  return `
+    ${encabezado(directivo ? 'Usuarios del establecimiento' : 'Datos de mis estudiantes',
+      directivo
+        ? 'Crea, edita y da de baja cuentas. Las cuentas nuevas reciben una contraseña temporal.'
+        : 'Puedes corregir el nombre y el correo de tus estudiantes. Los cursos los gestiona el equipo directivo.')}
+    ${directivo ? `
+      <details class="tarjeta" style="margin-bottom:var(--gutter)">
+        <summary><strong>Nueva cuenta</strong> <span class="suave">(recibirá una contraseña temporal)</span></summary>
+        ${formularioUsuario(almacen, usuario, { directivo })}
+      </details>` : ''}
+    ${editando ? `
+      <section class="tarjeta" style="margin-bottom:var(--gutter)">
+        <h2>Editar a ${esc(editando.nombre)}</h2>
+        ${formularioUsuario(almacen, usuario, { editando, directivo })}
+      </section>` : ''}
+    <div class="tabla-alta">
+      ${tabla([
+        { titulo: 'Nombre', valor: (u) => `<strong>${esc(u.nombre)}</strong>` },
+        { titulo: 'Correo', valor: (u) => esc(u.correo) },
+        { titulo: 'Rol', valor: (u) => esc(etiquetaRol(u.rol)) },
+        { titulo: 'Curso o vínculos', valor: (u) => esc(vinculosDe(almacen, u)) },
+        { titulo: 'Estado', valor: (u) => u.activo ? badge('Activa', 'ok') : badge('De baja', 'peligro') },
+        { titulo: 'Acciones', valor: (u) => `<div class="tabla-acciones">
+            ${puedeEditar(u) && u.activo ? `<button data-action="editarUsuario" data-id="${esc(u.id)}">Editar</button>` : ''}
+            ${puede(usuario, PERMISOS.RECUPERACION_GENERAR) && u.activo && u.id !== usuario.id ? `<button data-action="generarCodigoRecuperacion" data-id="${esc(u.id)}">Código de recuperación</button>` : ''}
+            ${directivo && u.activo && u.id !== usuario.id ? `<button class="fantasma peligro" data-action="darDeBajaUsuario" data-id="${esc(u.id)}">Dar de baja</button>` : ''}
+          </div>` },
+      ], filas)}
+    </div>`;
+}
+
+// Primer ingreso: la persona debe cambiar la contraseña temporal antes de usar la plataforma.
+export function vistaCambioObligatorio(ctx) {
+  const { usuario } = ctx;
+  return `
+    <section class="login">
+      <div class="tarjeta login-form" style="max-width:460px;width:100%">
+        <h2>Crea tu contraseña</h2>
+        <p class="suave">Hola, ${esc(usuario.nombre.split(' ')[0])}. Ingresaste con una contraseña temporal. Para continuar, crea una contraseña nueva.</p>
+        <form data-form="cambioObligatorio">
+          <label>Contraseña temporal<input name="actual" type="password" autocomplete="current-password" required></label>
+          <label>Nueva contraseña (mínimo 8, con letras y números)<input name="nueva" type="password" autocomplete="new-password" minlength="8" required></label>
+          <label>Repetir nueva contraseña<input name="confirmacion" type="password" autocomplete="new-password" required></label>
+          <div class="acciones" style="justify-content:space-between">
+            <button class="primario" type="submit">Guardar y continuar</button>
+            <button type="button" class="fantasma" data-action="cerrarSesion">Cerrar sesión</button>
+          </div>
+        </form>
+      </div>
+    </section>`;
+}
+
 // ---------- Ayuda ----------
 // Muestra solo el manual del rol de la sesión: nunca el de otro rol.
 
@@ -1059,6 +1172,10 @@ export const VISTAS = {
   recomendaciones: { titulo: 'Recomendaciones', icono: '★', render: vistaRecomendaciones, permisos: [PERMISOS.RECOMENDACIONES_VER] },
   informes: { titulo: 'Informes', icono: '▦', render: vistaInformes, permisos: [PERMISOS.INFORMES_GENERAR] },
   cuenta: { titulo: 'Mi cuenta', icono: '⚙', render: vistaCuenta, permisos: [] },
+  usuarios: {
+    titulo: 'Usuarios', icono: '◉', render: vistaUsuarios,
+    permisos: [PERMISOS.USUARIOS_GESTIONAR, PERMISOS.USUARIOS_EDITAR_ESTUDIANTES],
+  },
   ayuda: { titulo: 'Ayuda', icono: '?', render: vistaAyuda, permisos: [] },
 };
 
