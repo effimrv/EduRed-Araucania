@@ -106,6 +106,11 @@ Para cada estudiante con asignaturas bajo 4,0, la IA redacta hasta tres pasos co
 - Los permisos de la IA se verifican en el dominio, pero el servidor no puede comprobarlos sin datos propios.
 - La seudonimización no es anonimización: quien tenga el secreto puede volver a identificar a los estudiantes. La revisión de la Ley 19.628 la hace un abogado y está pendiente.
 
+## Ayuda y guía sin conexión
+
+- La pantalla **Ayuda** muestra el manual del rol de la sesión: estudiante, apoderado, docente o directivo. Cada acción del manual declara los permisos que exige, y una prueba comprueba que el rol los tiene (`js/domain/manuales.js`).
+- La guía rápida para usar la app sin red está en `ayuda/sin-conexion.html`. Está en la caché del service worker, así que abre aunque no haya internet.
+
 ## Requisitos del caso que cubre
 
 | Requisito | Dónde |

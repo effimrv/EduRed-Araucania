@@ -595,3 +595,8 @@ th { color: var(--texto-suave); font-weight: 600; font-size: .8rem; text-transfo
     animation: none !important;
   }
 }
+
+/* Ayuda: manual por rol y guía sin conexión */
+.manual-acciones { list-style: none; margin: 0; padding: 0; display: grid; gap: .9rem; }
+.manual-acciones li { display: grid; grid-template-columns: max-content 1fr; gap: .75rem; align-items: start; }
+.boton-enlace { display: inline-block; padding: .6rem 1rem; border-radius: 10px; background: var(--grad); color: #fff; text-decoration: none; font-weight: 600; }

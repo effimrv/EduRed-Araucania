@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { MemoryStorage, Repositorio } from '../js/core/repository.js';
 import { Almacen, ColaSincronizacion } from '../js/core/sync.js';
-import { PERMISOS, puede, estudiantesVisibles, PermisoDenegadoError } from '../js/core/rbac.js';
+import { PERMISOS, puede, estudiantesVisibles, PermisoDenegadoError, MATRIZ_ROLES } from '../js/core/rbac.js';
 import { iniciarSesion, CredencialesInvalidasError } from '../js/core/auth.js';
 import { Resultado, Recurso, ValidationError, Usuario } from '../js/domain/models.js';
 import { Descargas } from '../js/core/descargas.js';
@@ -17,6 +17,8 @@ import { evaluarReglas, ultimasNotas } from '../js/domain/rules.js';
 import { construirInforme, aCSV, promedio, porcentajeAsistencia, filtrarInforme, resumenInforme } from '../js/domain/reports.js';
 import * as S from '../js/domain/servicios.js';
 import { construirDatosDemo, cargarDemo } from '../js/data/seed.js';
+import { MANUALES } from '../js/domain/manuales.js';
+import { VISTAS } from '../js/ui/vistas.js';
 
 async function crearAlmacen(estaEnLinea = () => true) {
   const almacen = Almacen.crear({
@@ -990,4 +992,39 @@ test('ingreso: los límites están en constantes exportadas', () => {
   assert.equal(Acceso.MAX_INTENTOS_EQUIPO, 20);
   assert.equal(Acceso.VENTANA_EQUIPO_MINUTOS, 15);
   assert.equal(Acceso.BLOQUEO_EQUIPO_MINUTOS, 15);
+});
+
+// ---------- Manuales por rol (línea base 5.1) ----------
+
+test('manuales: cada rol tiene su manual y solo nombra pantallas que ese rol puede abrir', () => {
+  const roles = ['estudiante', 'apoderado', 'docente', 'directivo'];
+  roles.forEach((rol) => {
+    const manual = MANUALES[rol];
+    assert.ok(manual, `hay manual para ${rol}`);
+    const permisosRol = MATRIZ_ROLES[rol];
+    manual.pantallas.forEach((clave) => {
+      const vista = VISTAS[clave];
+      assert.ok(vista, `la pantalla ${clave} existe`);
+      assert.ok(vista.permisos.length === 0 || vista.permisos.some((p) => permisosRol.includes(p)), `${rol} puede abrir ${clave}`);
+    });
+    manual.acciones.forEach((accion) => {
+      assert.ok(manual.pantallas.includes(accion.pantalla), `${rol}: la acción usa una pantalla del manual`);
+      accion.permisos.forEach((permiso) => {
+        assert.ok(permisosRol.includes(permiso), `${rol} no tiene el permiso ${permiso} que su manual describe`);
+      });
+    });
+  });
+});
+
+test('manuales: el manual del estudiante no describe acciones de docentes ni del directivo', () => {
+  const texto = MANUALES.estudiante.acciones.map((a) => a.texto).join(' ');
+  ['Proponer', 'Aprobar', 'Programar', 'Registrar una nota', 'Generar', 'Descargar en CSV del establecimiento', 'Usuarios']
+    .forEach((palabra) => assert.equal(texto.includes(palabra), false, `no aparece "${palabra}"`));
+});
+
+test('manuales: ningún manual de apoderado menciona recomendaciones ni tutorías, que su rol no tiene en el menú', () => {
+  const texto = MANUALES.apoderado.acciones.map((a) => a.texto).join(' ');
+  assert.equal(MANUALES.apoderado.pantallas.includes('recomendaciones'), false);
+  assert.equal(MANUALES.apoderado.pantallas.includes('tutorias'), false);
+  assert.equal(/inscrib|tutoría|recomendaci/i.test(texto), false);
 });

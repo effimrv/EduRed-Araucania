@@ -73,10 +73,10 @@ const saltar = (nombre) => (disponible ? nombre : `${nombre} (omitida: no se enc
 
 test(saltar('cada rol ve solo los menús que le corresponden'), { skip: !disponible }, async () => {
   const esperado = {
-    'docente@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Usuarios'],
-    'ana@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta'],
-    'apoderada@edured.cl': ['Inicio', 'Biblioteca', 'Seguimiento', 'Informes', 'Mi cuenta'],
-    'directiva@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Informes', 'Mi cuenta', 'Usuarios'],
+    'docente@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Usuarios', 'Ayuda'],
+    'ana@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Recomendaciones', 'Informes', 'Mi cuenta', 'Ayuda'],
+    'apoderada@edured.cl': ['Inicio', 'Biblioteca', 'Seguimiento', 'Informes', 'Mi cuenta', 'Ayuda'],
+    'directiva@edured.cl': ['Inicio', 'Biblioteca', 'Tutorías', 'Seguimiento', 'Informes', 'Mi cuenta', 'Usuarios', 'Ayuda'],
   };
   for (const [correo, menus] of Object.entries(esperado)) {
     const { page, cerrar } = await nuevaSesionDeNavegador();
@@ -204,10 +204,10 @@ test(saltar('sin conexión, una propuesta se guarda en el equipo, sobrevive a re
 // ---------- Fase 4: pruebas funcionales, técnicas y de seguridad ----------
 
 const RUTAS_POR_ROL = {
-  'docente@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'usuarios'],
-  'ana@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta'],
-  'apoderada@edured.cl': ['inicio', 'biblioteca', 'seguimiento', 'informes', 'cuenta'],
-  'directiva@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'informes', 'cuenta', 'usuarios'],
+  'docente@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'usuarios', 'ayuda'],
+  'ana@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'ayuda'],
+  'apoderada@edured.cl': ['inicio', 'biblioteca', 'seguimiento', 'informes', 'cuenta', 'ayuda'],
+  'directiva@edured.cl': ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'informes', 'cuenta', 'usuarios', 'ayuda'],
 };
 
 test(saltar('funcional: cada vista de cada rol se muestra sin errores ni escapes de consola'), { skip: !disponible }, async () => {
@@ -592,5 +592,47 @@ test(saltar('ingreso: cinco fallos bloquean la cuenta y el ingreso correcto espe
   await page.type('form[data-form="login"] input[name="password"]', 'demo1234');
   await page.click('form[data-form="login"] button[type="submit"]');
   await page.waitForSelector('.barra-lateral');
+  await cerrar();
+});
+
+// ---------- Ayuda y guía sin conexión (línea base 5.1) ----------
+
+test(saltar('ayuda: cada rol ve su manual y no el de otro rol'), { skip: !disponible }, async () => {
+  const titulos = {
+    'ana@edured.cl': ['Manual para estudiantes', ['Manual para apoderados', 'Manual para docentes', 'Manual para equipo directivo']],
+    'apoderada@edured.cl': ['Manual para apoderados', ['Manual para estudiantes', 'Manual para docentes', 'Manual para equipo directivo']],
+    'docente@edured.cl': ['Manual para docentes', ['Manual para estudiantes', 'Manual para apoderados', 'Manual para equipo directivo']],
+    'directiva@edured.cl': ['Manual para equipo directivo', ['Manual para estudiantes', 'Manual para apoderados', 'Manual para docentes']],
+  };
+  for (const [correo, [propio, ajenos]] of Object.entries(titulos)) {
+    const { page, cerrar } = await nuevaSesionDeNavegador();
+    await entrar(page, correo);
+    await irA(page, '#/ayuda');
+    const texto = await page.$eval('#vista', (el) => el.innerText);
+    assert.ok(texto.includes(propio), `${correo} ve su manual`);
+    ajenos.forEach((otro) => assert.equal(texto.includes(otro), false, `${correo} no ve "${otro}"`));
+    await cerrar();
+  }
+});
+
+test(saltar('ayuda: la guía sin conexión abre aunque no haya red'), { skip: !disponible }, async () => {
+  const { page, cerrar } = await nuevaSesionDeNavegador();
+  await entrar(page, 'ana@edured.cl');
+  // Esperamos a que el service worker guarde la guía en la caché.
+  await page.waitForFunction(async () => {
+    for (const clave of await caches.keys()) {
+      if (await (await caches.open(clave)).match('./ayuda/sin-conexion.html')) return true;
+    }
+    return false;
+  }, { timeout: 30000, polling: 500 });
+
+  await page.setOfflineMode(true);
+  try {
+    await page.goto(`${URL}ayuda/sin-conexion.html`, { waitUntil: 'domcontentloaded' });
+    const titulo = await page.$eval('h1', (el) => el.textContent);
+    assert.equal(titulo, 'Guía rápida: EduRed sin conexión');
+  } finally {
+    await page.setOfflineMode(false);
+  }
   await cerrar();
 });
