@@ -160,7 +160,7 @@ La documentación de arquitectura (vistas 4+1, diagramas y modelo de datos) y lo
 
 ## Alcance y limitaciones
 
-- **Esta versión corre en el navegador.** El "servidor" es un repositorio separado en `localStorage` que simula la API y la BBDD. La API REST con PostgreSQL está diseñada en `docs/` pero no implementada.
+- **Esta versión corre en el navegador.** El "servidor" es un repositorio separado en `localStorage` que simula la API y la BBDD. La API REST con PostgreSQL está diseñada en la carpeta de documentación del equipo (no incluida en este repositorio) y no está implementada.
 - Las contraseñas de demostración son ficticias. La expiración por inactividad hoy se aplica en el navegador; antes de un uso real debe aplicarse también en el servidor, junto con HTTPS.
 - Los nombres de escuelas y personas son ficticios.
 - El diseño fue probado en escritorio. La vista móvil usa la barra inferior, pero no fue probada en un dispositivo físico.
