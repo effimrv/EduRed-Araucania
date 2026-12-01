@@ -86,7 +86,31 @@ function ctx() {
 
 // ---------- Login ----------
 
+function vistaRecuperacion() {
+  return `
+    <section class="login">
+      <div class="tarjeta login-form" style="max-width:460px;width:100%">
+        <h2>Recuperar contraseña</h2>
+        <p class="suave">Pide el código a la directiva de tu escuela. Vence en 15 minutos y sirve una sola vez.</p>
+        <form data-form="restablecer">
+          <label>Correo<input name="correo" type="email" autocomplete="username" required></label>
+          <label>Código de 6 dígitos<input name="codigo" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></label>
+          <label>Nueva contraseña (mínimo 8, con letras y números)<input name="nueva" type="password" autocomplete="new-password" minlength="8" required></label>
+          <label>Repetir nueva contraseña<input name="confirmacion" type="password" autocomplete="new-password" required></label>
+          <div class="acciones" style="justify-content:space-between">
+            <button class="primario" type="submit">Cambiar contraseña</button>
+            <button type="button" class="fantasma" data-action="ocultarRecuperacion">Volver al ingreso</button>
+          </div>
+        </form>
+      </div>
+    </section>`;
+}
+
 function vistaLogin() {
+  if (estado.recuperacion) {
+    app.innerHTML = vistaRecuperacion();
+    return;
+  }
   app.innerHTML = `
     <section class="login">
       <div class="login-caja">
@@ -101,28 +125,13 @@ function vistaLogin() {
           </ul>
         </div>
         <div class="login-panel">
-          <div class="tarjeta login-recuperar">
-            ${estado.recuperacion ? `
-              <h3>Recuperar contraseña</h3>
-              <p class="suave">Pide el código a la directiva de tu escuela. Vence en 15 minutos y sirve una sola vez.</p>
-              <form data-form="restablecer">
-                <label>Correo<input name="correo" type="email" autocomplete="username" required></label>
-                <label>Código de 6 dígitos<input name="codigo" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></label>
-                <label>Nueva contraseña (mínimo 8, con letras y números)<input name="nueva" type="password" autocomplete="new-password" minlength="8" required></label>
-                <label>Repetir nueva contraseña<input name="confirmacion" type="password" autocomplete="new-password" required></label>
-                <div class="acciones" style="justify-content:space-between">
-                  <button class="primario" type="submit">Cambiar contraseña</button>
-                  <button type="button" class="fantasma" data-action="ocultarRecuperacion">Volver al ingreso</button>
-                </div>
-              </form>` : `
-              <button type="button" class="fantasma" data-action="mostrarRecuperacion">¿Olvidaste tu contraseña?</button>`}
-          </div>
           <div class="tarjeta login-form">
             <h2>Ingresar</h2>
             ${estado.aviso ? `<p class="login-aviso" role="status">${esc(estado.aviso)}</p>` : ''}
             <form data-form="login">
               <label>Correo<input name="correo" type="email" autocomplete="username" required></label>
               <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+              <button type="button" class="olvido-contrasena" data-action="mostrarRecuperacion">¿Olvidaste tu contraseña?</button>
               <p id="error-login" class="login-error" hidden></p>
               <button class="primario" type="submit" style="width:100%">Entrar</button>
             </form>

@@ -614,3 +614,7 @@ th { color: var(--texto-suave); font-weight: 600; font-size: .8rem; text-transfo
 .fila-asistencia .estado-ausente { color: #b91c1c; font-weight: 600; }
 .fila-asistencia input:checked ~ .estado-ausente { display: none; }
 .fila-asistencia input:checked ~ .estado-presente { display: inline; }
+
+/* Enlace de recuperación en el ingreso: azul y discreto, debajo de la contraseña. */
+.olvido-contrasena { display: block; background: none; border: 0; padding: .25rem 0; margin: .25rem 0 .75rem; color: #2563eb; font-size: .8rem; font-weight: 500; cursor: pointer; text-align: left; }
+.olvido-contrasena:hover { text-decoration: underline; }
