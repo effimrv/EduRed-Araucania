@@ -1,7 +1,7 @@
 // Recursos guardados en este equipo para usarlos sin conexión.
 // Cada equipo tiene un límite de espacio, medido con el tamaño comprimido de cada recurso.
 
-import { ValidationError } from '../domain/models.js';
+import { tamanoKbDe, ValidationError } from '../domain/models.js';
 
 export const CLAVE_DESCARGAS = 'edured:descargas';
 export const LIMITE_DESCARGAS_KB = 5 * 1024;
@@ -29,12 +29,13 @@ export class Descargas {
   }
 
   kbUsados() {
-    return this.listar().reduce((acc, r) => acc + (r.tamanoKb ?? 0), 0);
+    return this.listar().reduce((acc, r) => acc + tamanoKbDe(r), 0);
   }
 
   agregar(recurso) {
     if (this.tiene(recurso.id)) return;
-    if (this.kbUsados() + recurso.tamanoKb > this.limiteKb) {
+    const tamano = tamanoKbDe(recurso);
+    if (this.kbUsados() + tamano > this.limiteKb) {
       throw new ValidationError('No hay espacio en este equipo. Quita algún recurso guardado para liberar espacio.');
     }
     const copia = {
@@ -44,7 +45,6 @@ export class Descargas {
       nivel: recurso.nivel,
       asignaturaId: recurso.asignaturaId,
       estado: recurso.estado,
-      tamanoKb: recurso.tamanoKb,
       contenido: recurso.contenido ?? '',
       enlace: recurso.enlace ?? '',
       descargadoEn: new Date().toISOString(),

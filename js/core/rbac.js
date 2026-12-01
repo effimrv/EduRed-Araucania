@@ -1,6 +1,8 @@
 // Control de acceso por rol (RBAC).
 // Cuatro roles del caso: estudiante, apoderado, docente y directivo.
 
+import { cursosDe } from './usuarios.js';
+
 export const PERMISOS = Object.freeze({
   BIBLIOTECA_VER: 'biblioteca:ver',
   BIBLIOTECA_PROPONER: 'biblioteca:proponer',
@@ -57,14 +59,16 @@ export class PermisoDenegadoError extends Error {
 
 // Alcance de datos: qué estudiantes puede ver cada rol.
 export function estudiantesVisibles(usuario, repo) {
-  const estudiantes = repo.todos('usuarios').filter((u) => u.rol === 'estudiante' && u.activo);
+  const estudiantes = repo.filtrar('estudiantes', (e) => e.activo);
   switch (usuario.rol) {
     case 'estudiante':
       return estudiantes.filter((e) => e.id === usuario.id);
     case 'apoderado':
       return estudiantes.filter((e) => usuario.estudianteIds.includes(e.id));
-    case 'docente':
-      return estudiantes.filter((e) => e.cursoIds.some((c) => usuario.cursoIds.includes(c)));
+    case 'docente': {
+      const cursos = new Set(cursosDe(repo, usuario));
+      return estudiantes.filter((e) => cursos.has(e.cursoId));
+    }
     case 'directivo':
       return estudiantes.filter((e) => e.establecimientoId === usuario.establecimientoId);
     default:

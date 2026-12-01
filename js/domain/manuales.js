@@ -35,9 +35,9 @@ export const MANUALES = Object.freeze({
     pantallas: ['inicio', 'biblioteca', 'tutorias', 'seguimiento', 'recomendaciones', 'informes', 'cuenta', 'ayuda'],
     acciones: [
       { pantalla: 'biblioteca', texto: 'Propón un recurso con Proponer un recurso. Queda pendiente hasta que otro docente lo apruebe.', permisos: [P.BIBLIOTECA_PROPONER] },
-      { pantalla: 'biblioteca', texto: 'Aprueba o rechaza los recursos propuestos por otros docentes. Al rechazar, escribe el motivo: quien lo propuso lo verá.', permisos: [P.BIBLIOTECA_APROBAR] },
+      { pantalla: 'biblioteca', texto: 'Aprueba o rechaza los recursos propuestos por otros docentes.', permisos: [P.BIBLIOTECA_APROBAR] },
       { pantalla: 'tutorias', texto: 'Programa tutorías para tus cursos con Programar una tutoría y registra la asistencia de los inscritos.', permisos: [P.TUTORIAS_GESTIONAR, P.ASISTENCIA_REGISTRAR] },
-      { pantalla: 'seguimiento', texto: 'Registra notas con Registrar una nota. Para corregir una nota, escribe el motivo: queda en el historial.', permisos: [P.SEGUIMIENTO_CURSO] },
+      { pantalla: 'seguimiento', texto: 'Registra notas con Registrar una nota, eligiendo la asignatura y el nombre de la evaluación. Para corregir una nota, escribe el motivo: queda en el historial.', permisos: [P.SEGUIMIENTO_CURSO] },
       { pantalla: 'recomendaciones', texto: 'Genera recomendaciones con las reglas aprobadas. Activa o desactiva las reglas que ya aprobaste.', permisos: [P.REGLAS_GESTIONAR] },
       { pantalla: 'recomendaciones', texto: 'Pide sugerencias de IA y planes de mejora. Nada llega a la estudiante hasta que lo apruebes en Por revisar.', permisos: [P.REGLAS_GESTIONAR] },
       { pantalla: 'informes', texto: 'Descarga en CSV el informe de tus estudiantes. Solo incluye a quienes puedes ver.', permisos: [P.INFORMES_GENERAR] },

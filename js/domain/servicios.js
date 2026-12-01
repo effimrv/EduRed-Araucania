@@ -3,12 +3,15 @@
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { exigir, estudiantesVisibles, PERMISOS, PermisoDenegadoError, puede } from '../core/rbac.js';
 import {
-  iniciarSesion, CredencialesInvalidasError, derivarHash, generarSalt, errorFortaleza, generarPasswordTemporal, generarCodigo, LARGO_MINIMO_PASSWORD,
+  iniciarSesion, CredencialesInvalidasError, derivarHash, generarSalt, errorFortaleza,
+  generarPasswordTemporal, generarCodigo, LARGO_MINIMO_PASSWORD,
 } from '../core/auth.js';
-
+import {
+  cursosDe, cuentaPorCorreo, establecimientoDe, localizarUsuario, buscarUsuario, todosLosUsuarios,
+} from '../core/usuarios.js';
 import { ValidationError } from './models.js';
 import { periodoActual } from './periodo.js';
-import { evaluarReglas } from './rules.js';
+import { evaluarReglas, resultadosConPeriodo } from './rules.js';
 import {
   construirPayloadIA, validarRespuestaIA, ESTADO_PENDIENTE, ORIGEN_IA,
 } from './ia.js';
@@ -23,19 +26,19 @@ export { LARGO_MINIMO_PASSWORD };
 
 // Cualquier usuario activo cambia su propia contraseña; nunca se guarda en claro.
 export async function cambiarPassword(usuario, almacen, { actual, nueva, confirmacion }) {
-  const cuenta = almacen.buscar('usuarios', usuario.id);
+  const cuenta = localizarUsuario(almacen, usuario.id);
   if (!cuenta) throw new ValidationError('Usuario no encontrado.');
-  if ((await derivarHash(actual, cuenta.salt)) !== cuenta.passwordHash) {
+  if ((await derivarHash(actual, cuenta.usuario.salt)) !== cuenta.usuario.passwordHash) {
     throw new ValidationError('La contraseña actual no es correcta.');
   }
   if (nueva !== confirmacion) throw new ValidationError('La nueva contraseña no coincide con la confirmación.');
-  const motivo = errorFortaleza(nueva, cuenta.correo);
+  const motivo = errorFortaleza(nueva, cuenta.usuario.correo);
   if (motivo) throw new ValidationError(motivo);
   if (nueva === actual) throw new ValidationError('La nueva contraseña debe ser distinta de la actual.');
   const salt = await generarSalt();
   const passwordHash = await derivarHash(nueva, salt);
   // Cambiar la contraseña también cierra el cambio obligatorio de primer ingreso.
-  return almacen.actualizar('usuarios', usuario.id, { salt, passwordHash, debeCambiarPassword: false });
+  return almacen.actualizar(cuenta.coleccion, usuario.id, { salt, passwordHash, debeCambiarPassword: false });
 }
 
 // ---------- Administración de usuarios ----------
@@ -43,11 +46,14 @@ export async function cambiarPassword(usuario, almacen, { actual, nueva, confirm
 // Todas las validaciones viven aquí, no solo en la interfaz.
 
 const ROLES_VALIDOS = ['estudiante', 'apoderado', 'docente', 'directivo'];
+const TABLA_DE_ROL = { estudiante: 'estudiantes', apoderado: 'apoderados', docente: 'docentes', directivo: 'directivos' };
+
+const periodoEnCurso = (almacen) => periodoActual(almacen.todos('asignaciones').map((a) => ({ periodo: a.periodoCodigo })));
 
 function validarCorreo(almacen, correo, ignorarId = null) {
   const normal = String(correo ?? '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+$/.test(normal)) throw new ValidationError('Correo inválido.');
-  if (almacen.filtrar('usuarios', (u) => u.correo === normal && u.id !== ignorarId).length) {
+  if (todosLosUsuarios(almacen).some((u) => u.correo === normal && u.id !== ignorarId)) {
     throw new ValidationError('Ya existe un usuario con ese correo.');
   }
   return normal;
@@ -56,7 +62,7 @@ function validarCorreo(almacen, correo, ignorarId = null) {
 // Comprueba que rol, cursos y apoderados sean coherentes con el establecimiento.
 function validarVinculos(almacen, establecimientoId, { rol, cursoIds = [], estudianteIds = [] }) {
   if (!ROLES_VALIDOS.includes(rol)) throw new ValidationError(`Rol no válido: ${rol}.`);
-  const cursos = almacen.todos('cursos').filter((c) => c.establecimientoId === establecimientoId).map((c) => c.id);
+  const cursos = almacen.filtrar('cursos', (c) => c.establecimientoId === establecimientoId).map((c) => c.id);
   if (rol === 'estudiante' && (cursoIds.length !== 1 || !cursos.includes(cursoIds[0]))) {
     throw new ValidationError('Un estudiante necesita un curso de su establecimiento.');
   }
@@ -64,8 +70,7 @@ function validarVinculos(almacen, establecimientoId, { rol, cursoIds = [], estud
     throw new ValidationError('Un docente necesita cursos de su establecimiento.');
   }
   if (rol === 'apoderado') {
-    const estudiantes = almacen.todos('usuarios')
-      .filter((u) => u.rol === 'estudiante' && u.establecimientoId === establecimientoId).map((u) => u.id);
+    const estudiantes = almacen.filtrar('estudiantes', (e) => e.establecimientoId === establecimientoId).map((e) => e.id);
     if (estudianteIds.some((id) => !estudiantes.includes(id))) {
       throw new ValidationError('Un apoderado solo puede vincularse con estudiantes de su establecimiento.');
     }
@@ -73,12 +78,37 @@ function validarVinculos(almacen, establecimientoId, { rol, cursoIds = [], estud
 }
 
 function usuarioDelEstablecimiento(usuario, almacen, id) {
-  const objetivo = almacen.buscar('usuarios', id);
+  const objetivo = buscarUsuario(almacen, id);
   if (!objetivo) throw new ValidationError('Usuario no encontrado.');
-  if (objetivo.establecimientoId !== usuario.establecimientoId) {
+  if (establecimientoDe(almacen, objetivo) !== usuario.establecimientoId) {
     throw new PermisoDenegadoError('Ese usuario pertenece a otro establecimiento.');
   }
   return objetivo;
+}
+
+// Asignaturas que dicta un docente: las de sus asignaciones activas o, si no tiene, todas.
+function asignaturasDeDocente(almacen, docenteId) {
+  const actuales = [...new Set(almacen.filtrar('asignaciones', (a) => a.docenteId === docenteId && a.estado === 'activa')
+    .map((a) => a.asignaturaId))];
+  return actuales.length ? actuales : almacen.todos('asignaturas').map((a) => a.id);
+}
+
+// Deja al docente con exactamente esos cursos: una asignación por (curso, asignatura).
+function asignarDocente(almacen, docenteId, cursoIds, asignaturaIds) {
+  const existentes = almacen.filtrar('asignaciones', (a) => a.docenteId === docenteId);
+  existentes.forEach((a) => {
+    if (a.estado === 'activa' && !(cursoIds.includes(a.cursoId) && asignaturaIds.includes(a.asignaturaId))) {
+      almacen.actualizar('asignaciones', a.id, { estado: 'cancelada' });
+    }
+  });
+  cursoIds.forEach((cursoId) => asignaturaIds.forEach((asignaturaId) => {
+    const previa = existentes.find((a) => a.cursoId === cursoId && a.asignaturaId === asignaturaId);
+    if (!previa) {
+      almacen.insertar('asignaciones', { docenteId, cursoId, asignaturaId, periodoCodigo: periodoEnCurso(almacen), estado: 'activa' });
+    } else if (previa.estado !== 'activa') {
+      almacen.actualizar('asignaciones', previa.id, { estado: 'activa' });
+    }
+  }));
 }
 
 // Crea una cuenta con contraseña temporal. La devuelve una sola vez para entregarla en persona.
@@ -94,18 +124,18 @@ export async function crearUsuario(usuario, almacen, datos) {
   const temporal = generarPasswordTemporal();
   const salt = await generarSalt();
   const passwordHash = await derivarHash(temporal, salt);
-  const nuevo = almacen.insertar('usuarios', {
-    nombre,
-    correo,
-    rol: datos.rol,
-    establecimientoId: usuario.establecimientoId,
-    cursoIds: ['estudiante', 'docente'].includes(datos.rol) ? cursoIds : [],
-    estudianteIds: datos.rol === 'apoderado' ? estudianteIds : [],
-    salt,
-    passwordHash,
-    activo: true,
-    debeCambiarPassword: true,
-  });
+  const base = { nombre, correo, salt, passwordHash, activo: true, debeCambiarPassword: true };
+  let nuevo;
+  if (datos.rol === 'estudiante') {
+    nuevo = almacen.insertar('estudiantes', { ...base, establecimientoId: usuario.establecimientoId, cursoId: cursoIds[0] });
+  } else if (datos.rol === 'apoderado') {
+    nuevo = almacen.insertar('apoderados', { ...base, estudianteIds });
+  } else if (datos.rol === 'docente') {
+    nuevo = almacen.insertar('docentes', { ...base, establecimientoId: usuario.establecimientoId });
+    asignarDocente(almacen, nuevo.id, cursoIds, almacen.todos('asignaturas').map((a) => a.id));
+  } else {
+    nuevo = almacen.insertar('directivos', { ...base, establecimientoId: usuario.establecimientoId });
+  }
   return { usuario: nuevo, passwordTemporal: temporal };
 }
 
@@ -136,24 +166,25 @@ export function editarUsuario(usuario, almacen, id, cambios) {
     if (cambios.rol !== undefined && cambios.rol !== objetivo.rol) {
       throw new ValidationError('El rol no se cambia después de crear el usuario.');
     }
-    const vinculos = {
-      rol: objetivo.rol,
-      cursoIds: cambios.cursoIds ?? objetivo.cursoIds,
-      estudianteIds: cambios.estudianteIds ?? objetivo.estudianteIds,
-    };
     if (cambios.cursoIds !== undefined || cambios.estudianteIds !== undefined) {
+      const vinculos = {
+        rol: objetivo.rol,
+        cursoIds: cambios.cursoIds ?? cursosDe(almacen, objetivo),
+        estudianteIds: cambios.estudianteIds ?? objetivo.estudianteIds ?? [],
+      };
       validarVinculos(almacen, usuario.establecimientoId, vinculos);
-      if (cambios.cursoIds !== undefined && ['estudiante', 'docente'].includes(objetivo.rol)) {
-        actualizaciones.cursoIds = [...cambios.cursoIds];
+      if (objetivo.rol === 'estudiante' && cambios.cursoIds !== undefined) actualizaciones.cursoId = vinculos.cursoIds[0];
+      if (objetivo.rol === 'docente' && cambios.cursoIds !== undefined) {
+        asignarDocente(almacen, objetivo.id, vinculos.cursoIds, asignaturasDeDocente(almacen, objetivo.id));
       }
-      if (cambios.estudianteIds !== undefined && objetivo.rol === 'apoderado') {
+      if (objetivo.rol === 'apoderado' && cambios.estudianteIds !== undefined) {
         actualizaciones.estudianteIds = [...cambios.estudianteIds];
       }
     }
   }
 
   if (Object.keys(actualizaciones).length === 0) return objetivo;
-  return almacen.actualizar('usuarios', id, actualizaciones);
+  return almacen.actualizar(TABLA_DE_ROL[objetivo.rol], id, actualizaciones);
 }
 
 // Baja lógica: la cuenta deja de poder entrar, pero notas, asistencia y planes se conservan.
@@ -162,14 +193,14 @@ export function darDeBajaUsuario(usuario, almacen, id) {
   const objetivo = usuarioDelEstablecimiento(usuario, almacen, id);
   if (objetivo.id === usuario.id) throw new ValidationError('No puedes dar de baja tu propia cuenta.');
   if (!objetivo.activo) throw new ValidationError('El usuario ya está dado de baja.');
-  return almacen.actualizar('usuarios', id, { activo: false });
+  return almacen.actualizar(TABLA_DE_ROL[objetivo.rol], id, { activo: false });
 }
 
 // ---------- Biblioteca de recursos ----------
 
 export function proponerRecurso(usuario, almacen, datos) {
   exigir(usuario, PERMISOS.BIBLIOTECA_PROPONER);
-  return almacen.insertar('recursos', { ...datos, creadoPor: usuario.id, estado: 'pendiente' });
+  return almacen.insertar('recursos', { ...datos, creadoPorDocenteId: usuario.id, estado: 'pendiente' });
 }
 
 // Aprueba o rechaza un recurso pendiente. Nadie revisa un recurso propio.
@@ -178,68 +209,59 @@ function revisarRecurso(usuario, almacen, recursoId, nuevoEstado) {
   const recurso = almacen.buscar('recursos', recursoId);
   if (!recurso) throw new ValidationError('Recurso no encontrado.');
   if (recurso.estado !== 'pendiente') throw new ValidationError('Solo se revisan recursos pendientes.');
-  if (recurso.creadoPor === usuario.id) throw new PermisoDenegadoError('Nadie revisa su propio recurso.');
-  return almacen.actualizar('recursos', recursoId, { estado: nuevoEstado, aprobadoPor: usuario.id });
+  if (recurso.creadoPorDocenteId === usuario.id) throw new PermisoDenegadoError('Nadie revisa su propio recurso.');
+  return almacen.actualizar('recursos', recursoId, { estado: nuevoEstado, aprobadoPorDocenteId: usuario.id });
 }
 
 export const aprobarRecurso = (usuario, almacen, recursoId) => revisarRecurso(usuario, almacen, recursoId, 'aprobado');
 
-export const LARGO_MINIMO_MOTIVO_RECHAZO = 10;
-
-// El rechazo exige un motivo: quien propuso el recurso debe saber por qué.
-export function rechazarRecurso(usuario, almacen, recursoId, motivo) {
-  exigir(usuario, PERMISOS.BIBLIOTECA_APROBAR);
-  const texto = String(motivo ?? '').trim();
-  if (texto.length < LARGO_MINIMO_MOTIVO_RECHAZO) {
-    throw new ValidationError(`Escribe el motivo del rechazo (al menos ${LARGO_MINIMO_MOTIVO_RECHAZO} caracteres).`);
-  }
-  const recurso = almacen.buscar('recursos', recursoId);
-  if (!recurso) throw new ValidationError('Recurso no encontrado.');
-  if (recurso.estado !== 'pendiente') throw new ValidationError('Solo se revisan recursos pendientes.');
-  if (recurso.creadoPor === usuario.id) throw new PermisoDenegadoError('Nadie revisa su propio recurso.');
-  return almacen.actualizar('recursos', recursoId, { estado: 'rechazado', aprobadoPor: usuario.id, motivoRechazo: texto });
-}
+export const rechazarRecurso = (usuario, almacen, recursoId) => revisarRecurso(usuario, almacen, recursoId, 'rechazado');
 
 // ---------- Tutorías y asistencia ----------
 
+// Asignaturas que el docente dicta activamente, en los cursos indicados (o en todos los suyos).
+export function asignacionesDelDocente(usuario, almacen, cursoId = null) {
+  return almacen.filtrar('asignaciones', (a) => a.docenteId === usuario.id
+    && a.estado === 'activa' && (!cursoId || a.cursoId === cursoId));
+}
+
 export function crearTutoria(usuario, almacen, datos) {
   exigir(usuario, PERMISOS.TUTORIAS_GESTIONAR);
-  if (!usuario.cursoIds.includes(datos.cursoId)) {
+  if (!cursosDe(almacen, usuario).includes(datos.cursoId)) {
     throw new PermisoDenegadoError('Solo puedes programar tutorías para tus cursos.');
   }
-  return almacen.insertar('tutorias', {
-    ...datos,
-    docenteId: usuario.id,
-    establecimientoId: usuario.establecimientoId,
-  });
+  const dicta = asignacionesDelDocente(usuario, almacen, datos.cursoId).some((a) => a.asignaturaId === datos.asignaturaId);
+  if (!dicta) throw new PermisoDenegadoError('No dictas esa asignatura en ese curso.');
+  return almacen.insertar('tutorias', { ...datos, docenteId: usuario.id, estado: 'programada' });
 }
 
 export function inscribirse(usuario, almacen, tutoriaId) {
   exigir(usuario, PERMISOS.TUTORIAS_INSCRIBIRSE);
   const tutoria = almacen.buscar('tutorias', tutoriaId);
   if (!tutoria) throw new ValidationError('Tutoría no encontrada.');
-  if (!usuario.cursoIds.includes(tutoria.cursoId)) {
+  if (!cursosDe(almacen, usuario).includes(tutoria.cursoId)) {
     throw new PermisoDenegadoError('La tutoría es para otro curso.');
   }
-  const inscritos = almacen.filtrar('inscripciones', (i) => i.tutoriaId === tutoriaId);
-  if (inscritos.some((i) => i.estudianteId === usuario.id)) throw new ValidationError('Ya estás inscrito.');
-  if (inscritos.length >= tutoria.cupos) throw new ValidationError('No quedan cupos.');
-  return almacen.insertar('inscripciones', { tutoriaId, estudianteId: usuario.id });
+  const id = `${tutoriaId}|${usuario.id}`;
+  const previa = almacen.buscar('inscripciones', id);
+  if (previa?.estado === 'inscrita') throw new ValidationError('Ya estás inscrito.');
+  const activas = almacen.filtrar('inscripciones', (i) => i.tutoriaId === tutoriaId && i.estado === 'inscrita');
+  if (activas.length >= tutoria.cupos) throw new ValidationError('No quedan cupos.');
+  // Si ya se había inscrito y canceló, se reactiva la misma fila en vez de crear otra.
+  if (previa) return almacen.actualizar('inscripciones', id, { estado: 'inscrita' });
+  return almacen.insertar('inscripciones', { tutoriaId, estudianteId: usuario.id, estado: 'inscrita' });
 }
 
 export function cancelarInscripcion(usuario, almacen, tutoriaId) {
   exigir(usuario, PERMISOS.TUTORIAS_INSCRIBIRSE);
-  const inscripcion = almacen.filtrar(
-    'inscripciones',
-    (i) => i.tutoriaId === tutoriaId && i.estudianteId === usuario.id,
-  )[0];
-  if (!inscripcion) throw new ValidationError('No estás inscrito en esta tutoría.');
+  const id = `${tutoriaId}|${usuario.id}`;
+  const inscripcion = almacen.buscar('inscripciones', id);
+  if (!inscripcion || inscripcion.estado !== 'inscrita') throw new ValidationError('No estás inscrito en esta tutoría.');
   const tutoria = almacen.buscar('tutorias', tutoriaId);
   if (tutoria && Date.parse(tutoria.inicio) <= Date.now()) {
     throw new ValidationError('La tutoría ya comenzó: ya no se puede cancelar la inscripción.');
   }
-  almacen.eliminar('inscripciones', inscripcion.id);
-  return inscripcion;
+  return almacen.actualizar('inscripciones', id, { estado: 'cancelada' });
 }
 
 export function registrarAsistencia(usuario, almacen, tutoriaId, marcas) {
@@ -249,7 +271,7 @@ export function registrarAsistencia(usuario, almacen, tutoriaId, marcas) {
   if (tutoria.docenteId !== usuario.id) throw new PermisoDenegadoError('Solo el docente de la tutoría registra asistencia.');
 
   const inscritos = new Set(
-    almacen.filtrar('inscripciones', (i) => i.tutoriaId === tutoriaId).map((i) => i.estudianteId),
+    almacen.filtrar('inscripciones', (i) => i.tutoriaId === tutoriaId && i.estado === 'inscrita').map((i) => i.estudianteId),
   );
   marcas.forEach(({ estudianteId, presente }) => {
     if (!inscritos.has(estudianteId)) throw new ValidationError('Hay un estudiante que no está inscrito.');
@@ -268,11 +290,22 @@ export function registrarAsistencia(usuario, almacen, tutoriaId, marcas) {
 
 // ---------- Seguimiento académico ----------
 
-export function registrarResultado(usuario, almacen, datos) {
+// Registra la nota de una estudiante en una asignatura que el docente dicta en el curso de ella.
+export function registrarResultado(usuario, almacen, { estudianteId, asignaturaId, nombreEvaluacion = 'Evaluación semestral', nota }) {
   exigir(usuario, PERMISOS.SEGUIMIENTO_CURSO);
+  const estudiante = almacen.buscar('estudiantes', estudianteId);
+  if (!estudiante) throw new ValidationError('Estudiante no encontrada.');
   const visibles = estudiantesVisibles(usuario, almacen).map((e) => e.id);
-  if (!visibles.includes(datos.estudianteId)) throw new PermisoDenegadoError('Estudiante fuera de tu alcance.');
-  return almacen.insertar('resultados', datos);
+  if (!visibles.includes(estudianteId)) throw new PermisoDenegadoError('Estudiante fuera de tu alcance.');
+  const asignacion = asignacionesDelDocente(usuario, almacen, estudiante.cursoId)
+    .find((a) => a.asignaturaId === asignaturaId);
+  if (!asignacion) throw new PermisoDenegadoError('No dictas esa asignatura en el curso de la estudiante.');
+  const repetida = almacen.filtrar('resultados', (r) => r.estudianteId === estudianteId
+    && r.asignacionId === asignacion.id && r.nombreEvaluacion === nombreEvaluacion).length > 0;
+  if (repetida) throw new ValidationError('Ya hay una nota con ese nombre de evaluación. Corrígela desde la sección de correcciones.');
+  return almacen.insertar('resultados', {
+    estudianteId, asignacionId: asignacion.id, asignaturaId, nombreEvaluacion, nota: Number(nota),
+  });
 }
 
 // Corrige una nota existente. Cada corrección queda en el historial con su motivo.
@@ -285,28 +318,32 @@ export function corregirResultado(usuario, almacen, { resultadoId, nota, motivo 
   if (!String(motivo ?? '').trim()) throw new ValidationError('Indica el motivo de la corrección.');
 
   const notaNueva = Number(nota);
+  if (notaNueva === resultado.nota) throw new ValidationError('La corrección no cambia la nota.');
   const actualizado = almacen.actualizar('resultados', resultadoId, { nota: notaNueva });
   almacen.insertar('historialNotas', {
     resultadoId,
-    estudianteId: resultado.estudianteId,
-    asignaturaId: resultado.asignaturaId,
-    periodo: resultado.periodo,
+    corregidoPorDocenteId: usuario.id,
     notaAnterior: resultado.nota,
     notaNueva: actualizado.nota,
     motivo: String(motivo).trim(),
-    corregidoPor: usuario.id,
   });
   return actualizado;
 }
 
-// Historial de correcciones de los estudiantes que el rol puede ver.
+// Historial de correcciones de las estudiantes que el rol puede ver (con estudiante, asignatura y periodo).
 export function listarCorrecciones(usuario, almacen) {
   if (!puede(usuario, PERMISOS.SEGUIMIENTO_CURSO) && !puede(usuario, PERMISOS.SEGUIMIENTO_ESTABLECIMIENTO)) {
     throw new PermisoDenegadoError('Tu rol no consulta correcciones de notas.');
   }
   const visibles = new Set(estudiantesVisibles(usuario, almacen).map((e) => e.id));
-  return almacen.filtrar('historialNotas', (h) => visibles.has(h.estudianteId))
-    .sort((a, b) => (a.creadoEn < b.creadoEn ? 1 : -1));
+  const resultados = new Map(resultadosConPeriodo(almacen).map((r) => [r.id, r]));
+  return almacen.todos('historialNotas')
+    .map((h) => {
+      const r = resultados.get(h.resultadoId);
+      return r ? { ...h, estudianteId: r.estudianteId, asignaturaId: r.asignaturaId, periodo: r.periodo } : null;
+    })
+    .filter((h) => h && visibles.has(h.estudianteId))
+    .sort((a, b) => (a.fecha < b.fecha ? 1 : -1));
 }
 
 // ---------- Reglas y recomendaciones ----------
@@ -317,7 +354,14 @@ export function guardarRegla(usuario, almacen, datos) {
   if (!recurso || recurso.estado !== 'aprobado') {
     throw new ValidationError('La regla debe sugerir un recurso aprobado.');
   }
-  return almacen.insertar('reglas', { ...datos, aprobadaPor: usuario.id, activa: true });
+  return almacen.insertar('reglas', {
+    asignaturaId: datos.asignaturaId,
+    recursoId: datos.recursoId,
+    umbral: datos.umbral,
+    creadaPorDocenteId: usuario.id,
+    aprobadaPorDocenteId: usuario.id,
+    activa: true,
+  });
 }
 
 export function alternarRegla(usuario, almacen, reglaId) {
@@ -325,13 +369,13 @@ export function alternarRegla(usuario, almacen, reglaId) {
   const regla = almacen.buscar('reglas', reglaId);
   if (!regla) throw new ValidationError('Regla no encontrada.');
   // Una regla sin aprobación de un docente no puede activarse ni desactivarse: nunca genera recomendaciones.
-  if (!regla.aprobadaPor) throw new ValidationError('Esta regla aún no fue aprobada por un docente.');
+  if (!regla.aprobadaPorDocenteId) throw new ValidationError('Esta regla aún no fue aprobada por un docente.');
   return almacen.actualizar('reglas', reglaId, { activa: !regla.activa });
 }
 
 export function generarRecomendaciones(usuario, almacen, estudianteId) {
   exigir(usuario, PERMISOS.REGLAS_GESTIONAR);
-  const estudiante = almacen.buscar('usuarios', estudianteId);
+  const estudiante = almacen.buscar('estudiantes', estudianteId);
   if (!estudiante) throw new ValidationError('Estudiante no encontrado.');
   const visibles = estudiantesVisibles(usuario, almacen).map((e) => e.id);
   if (!visibles.includes(estudianteId)) throw new PermisoDenegadoError('Estudiante fuera de tu alcance.');
@@ -339,7 +383,7 @@ export function generarRecomendaciones(usuario, almacen, estudianteId) {
   const nuevas = evaluarReglas({
     estudiante,
     reglas: almacen.todos('reglas'),
-    resultados: almacen.todos('resultados'),
+    resultados: resultadosConPeriodo(almacen),
     recomendaciones: almacen.todos('recomendaciones'),
   });
   nuevas.forEach((rec) => almacen.insertar('recomendaciones', rec.toJSON()));
@@ -366,7 +410,7 @@ export function marcarRecomendacion(usuario, almacen, recomendacionId, estado) {
 // Si el servicio de IA falla o no hay conexión, se usan las reglas aprobadas como respaldo.
 
 function alcanceDelDocente(usuario, almacen, cursoId) {
-  return estudiantesVisibles(usuario, almacen).filter((e) => !cursoId || e.cursoIds.includes(cursoId));
+  return estudiantesVisibles(usuario, almacen).filter((e) => !cursoId || e.cursoId === cursoId);
 }
 
 // clienteIA({ usuarioId, estudiantes, recursos }) → { sugerencias: [{ estudianteId, recursoId, motivo }] }
@@ -377,7 +421,7 @@ export async function solicitarSugerenciasIA(usuario, almacen, { cursoId = '' } 
 
   const payload = construirPayloadIA({
     estudiantes: alcance,
-    resultados: almacen.todos('resultados'),
+    resultados: resultadosConPeriodo(almacen),
     recursos: almacen.todos('recursos'),
   });
   if (payload.estudiantes.length === 0) return { estado: 'sin_necesidad', creadas: 0, descartadas: 0 };
@@ -421,7 +465,7 @@ export function revisarSugerenciaIA(usuario, almacen, recomendacionId, decision)
   }
   if (!['aprobar', 'descartar'].includes(decision)) throw new ValidationError('Decisión inválida.');
   const estado = decision === 'aprobar' ? ESTADO_RECOMENDACION.SUGERIDA : ESTADO_RECOMENDACION.DESCARTADA;
-  return almacen.actualizar('recomendaciones', recomendacionId, { estado, revisadaPor: usuario.id });
+  return almacen.actualizar('recomendaciones', recomendacionId, { estado, revisadaPorDocenteId: usuario.id });
 }
 
 // ---------- Planes de mejora con IA ----------
@@ -442,9 +486,10 @@ export async function generarPlanesIA(usuario, almacen, { cursoId = '' } = {}, c
   const elegibles = alcance.filter((e) => !recientes.has(e.id));
   const omitidos = alcance.length - elegibles.length;
 
+  const resultados = resultadosConPeriodo(almacen);
   const payload = construirPayloadPlanes({
     estudiantes: elegibles,
-    resultados: almacen.todos('resultados'),
+    resultados,
     recursos: almacen.todos('recursos'),
   });
   if (payload.estudiantes.length === 0) return { estado: 'sin_necesidad', creados: 0, omitidos, descartados: 0 };
@@ -454,6 +499,7 @@ export async function generarPlanesIA(usuario, almacen, { cursoId = '' } = {}, c
   for (let i = 0; i < payload.estudiantes.length; i += ESTUDIANTES_POR_LOTE) {
     lotes.push(payload.estudiantes.slice(i, i + ESTUDIANTES_POR_LOTE));
   }
+  const periodo = periodoActual(resultados);
   let creados = 0;
   let descartados = 0;
   let fallidos = 0;
@@ -475,7 +521,7 @@ export async function generarPlanesIA(usuario, almacen, { cursoId = '' } = {}, c
     descartados += resultado.descartados;
     resultado.planes.forEach((plan) => {
       almacen.insertar('planes', {
-        estudianteId: plan.estudianteId, periodo: periodoActual(almacen.todos('resultados')), origen: 'ia', estado: ESTADO_BORRADOR, pasos: plan.pasos,
+        estudianteId: plan.estudianteId, periodoCodigo: periodo, origen: 'ia', estado: ESTADO_BORRADOR, pasos: plan.pasos,
       });
       creados += 1;
     });
@@ -495,7 +541,7 @@ export function revisarPlan(usuario, almacen, planId, decision) {
   }
   if (!['aprobar', 'descartar'].includes(decision)) throw new ValidationError('Decisión inválida.');
   const estado = decision === 'aprobar' ? ESTADO_APROBADO : ESTADO_DESCARTADO;
-  return almacen.actualizar('planes', planId, { estado, revisadoPor: usuario.id });
+  return almacen.actualizar('planes', planId, { estado, revisadoPorDocenteId: usuario.id });
 }
 
 // Solo la estudiante ve sus planes, y solo los aprobados. Apoderado y docentes no acceden por esta vía.
@@ -531,9 +577,10 @@ export async function generarCodigoRecuperacion(usuario, almacen, usuarioId, { a
 // Cambia la contraseña con un código válido. El mensaje no revela si el correo existe.
 export async function restablecerPassword(almacen, { correo, codigo, nueva, confirmacion }, { ahora = Date.now() } = {}) {
   const normal = String(correo ?? '').trim().toLowerCase();
-  const cuenta = almacen.filtrar('usuarios', (u) => u.correo === normal)[0];
+  const encontrada = cuentaPorCorreo(almacen, normal);
   const invalido = () => new ValidationError('Código inválido, vencido o ya usado.');
-  if (!cuenta || !cuenta.activo) throw invalido();
+  if (!encontrada || !encontrada.usuario.activo) throw invalido();
+  const cuenta = encontrada.usuario;
 
   const vigentes = almacen.filtrar('codigosRecuperacion', (c) => c.usuarioId === cuenta.id);
   let coincidente = null;
@@ -563,7 +610,7 @@ export async function restablecerPassword(almacen, { correo, codigo, nueva, conf
   almacen.actualizar('codigosRecuperacion', coincidente.id, { usado: true });
   const salt = await generarSalt();
   const passwordHash = await derivarHash(nueva, salt);
-  return almacen.actualizar('usuarios', cuenta.id, { salt, passwordHash, debeCambiarPassword: false });
+  return almacen.actualizar(encontrada.coleccion, cuenta.id, { salt, passwordHash, debeCambiarPassword: false });
 }
 
 // ---------- Límite de intentos en el ingreso ----------
