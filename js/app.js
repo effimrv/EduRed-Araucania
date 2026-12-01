@@ -2,7 +2,6 @@
 
 import { ESTADO_RECOMENDACION } from './domain/estados.js';
 import { Almacen, ColaSincronizacion } from './core/sync.js';
-import { iniciarSesion } from './core/auth.js';
 import { buscarUsuario } from './core/usuarios.js';
 import { Descargas } from './core/descargas.js';
 import { sesionVencida } from './core/sesion.js';
@@ -12,12 +11,12 @@ import * as S from './domain/servicios.js';
 import { ValidationError } from './domain/models.js';
 import { cargarDemo, CUENTAS_DEMO, PASSWORD_DEMO } from './data/seed.js';
 import { esc, toast, encabezado, avisoCentral, confirmarCentral } from './ui/componentes.js';
-import { VISTAS, vistaPermitida, exportarInforme } from './ui/vistas.js';
+import { VISTAS, vistaPermitida, exportarInforme, vistaCambioObligatorio } from './ui/vistas.js';
 
 const SESION = 'edured:sesion';
 const SIMULAR_OFFLINE = 'edured:simularOffline';
 const VERSION_DATOS = 'edured:versionDatos';
-const VERSION_ACTUAL = '13';
+const VERSION_ACTUAL = '14';
 const ACTIVIDAD = 'edured:ultimaActividad';
 const MENSAJE_INACTIVIDAD = 'Tu sesión se cerró por inactividad. Vuelve a ingresar.';
 const app = document.getElementById('app');
@@ -39,6 +38,8 @@ const estado = {
   filtros: {},
   recursoAbierto: null,
   aviso: null,
+  editandoId: null,
+  recuperacion: false,
   ia: null,
   parametro: null,
   iaEnCurso: false,
@@ -79,6 +80,7 @@ function ctx() {
     recursoAbierto: estado.recursoAbierto,
     parametro: estado.parametro,
     ia: { ...estado.ia, enCurso: estado.iaEnCurso },
+    editandoId: estado.editandoId,
   };
 }
 
@@ -99,6 +101,22 @@ function vistaLogin() {
           </ul>
         </div>
         <div class="login-panel">
+          <div class="tarjeta login-recuperar">
+            ${estado.recuperacion ? `
+              <h3>Recuperar contraseña</h3>
+              <p class="suave">Pide el código a la directiva de tu escuela. Vence en 15 minutos y sirve una sola vez.</p>
+              <form data-form="restablecer">
+                <label>Correo<input name="correo" type="email" autocomplete="username" required></label>
+                <label>Código de 6 dígitos<input name="codigo" inputmode="numeric" pattern="\\d{6}" maxlength="6" required></label>
+                <label>Nueva contraseña (mínimo 8, con letras y números)<input name="nueva" type="password" autocomplete="new-password" minlength="8" required></label>
+                <label>Repetir nueva contraseña<input name="confirmacion" type="password" autocomplete="new-password" required></label>
+                <div class="acciones" style="justify-content:space-between">
+                  <button class="primario" type="submit">Cambiar contraseña</button>
+                  <button type="button" class="fantasma" data-action="ocultarRecuperacion">Volver al ingreso</button>
+                </div>
+              </form>` : `
+              <button type="button" class="fantasma" data-action="mostrarRecuperacion">¿Olvidaste tu contraseña?</button>`}
+          </div>
           <div class="tarjeta login-form">
             <h2>Ingresar</h2>
             ${estado.aviso ? `<p class="login-aviso" role="status">${esc(estado.aviso)}</p>` : ''}
@@ -183,6 +201,11 @@ function shell(contenidoHtml) {
 function renderRuta() {
   const u = estado.usuario;
   if (!u) return vistaLogin();
+  // Primer ingreso con contraseña temporal: no se entra a la app hasta cambiarla.
+  if (u.debeCambiarPassword) {
+    app.innerHTML = vistaCambioObligatorio({ usuario: u });
+    return;
+  }
   const [clave, parametro] = rutaActual().split('/');
   estado.parametro = parametro ?? null;
   if (!VISTAS[clave] || !vistaPermitida(u, clave)) {
@@ -203,6 +226,41 @@ const acciones = {
     document.querySelector('input[name="correo"]').value = correo;
     document.querySelector('input[name="password"]').value = PASSWORD_DEMO;
     document.querySelector('form[data-form="login"] button[type="submit"]').focus();
+  },
+  editarUsuario: ({ id }) => {
+    estado.editandoId = id;
+    renderRuta();
+    document.querySelector('form[data-form="editarUsuario"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  },
+  mostrarRecuperacion: () => {
+    estado.recuperacion = true;
+    renderRuta();
+  },
+  ocultarRecuperacion: () => {
+    estado.recuperacion = false;
+    renderRuta();
+  },
+  generarCodigoRecuperacion: async ({ id }) => {
+    const { codigo } = await S.generarCodigoRecuperacion(estado.usuario, almacen, id);
+    const cuenta = buscarUsuario(almacen, id);
+    avisoCentral(`Código de recuperación para ${cuenta?.nombre ?? 'esta cuenta'}: ${codigo}. `
+      + 'Vence en 15 minutos y sirve una sola vez. Entrégalo en persona; no se volverá a mostrar.');
+  },
+  cancelarEdicionUsuario: () => {
+    estado.editandoId = null;
+    renderRuta();
+  },
+  darDeBajaUsuario: async ({ id }) => {
+    const cuenta = buscarUsuario(almacen, id);
+    const confirmado = await confirmarCentral(
+      `¿Dar de baja a ${cuenta?.nombre ?? 'esta cuenta'}? Ya no podrá ingresar. Sus notas y registros se conservan.`,
+      'Dar de baja',
+    );
+    if (!confirmado) return;
+    S.darDeBajaUsuario(estado.usuario, almacen, id);
+    if (estado.editandoId === id) estado.editandoId = null;
+    toast('Cuenta dada de baja.');
+    renderRuta();
   },
   cerrarSesion: async () => {
     const confirmado = await confirmarCentral('¿Seguro que quieres cerrar sesión?', 'Cerrar sesión');
@@ -365,7 +423,7 @@ const formularios = {
   login: async (form) => {
     const datos = new FormData(form);
     try {
-      const usuario = await iniciarSesion(almacen, datos.get('correo'), datos.get('password'));
+      const usuario = await S.ingresar(almacen, datos.get('correo'), datos.get('password'));
       sessionStorage.setItem(SESION, usuario.id);
       estado.usuario = usuario;
       estado.aviso = null;
@@ -444,6 +502,53 @@ const formularios = {
         ? `${nombre} ya tiene ${vigentes.length} recomendación(es) vigente(s). Cambia el filtro a "Todas" para verlas, o descártalas para proponerlas de nuevo.`
         : `${nombre} no tiene asignaturas con nota bajo el umbral de una regla vigente.`);
     }
+    renderRuta();
+  },
+  restablecer: async (form) => {
+    const d = new FormData(form);
+    await S.restablecerPassword(almacen, {
+      correo: d.get('correo'),
+      codigo: d.get('codigo'),
+      nueva: d.get('nueva'),
+      confirmacion: d.get('confirmacion'),
+    });
+    estado.recuperacion = false;
+    toast('Contraseña actualizada. Ya puedes ingresar con tu nueva contraseña.');
+    renderRuta();
+  },
+  cambioObligatorio: async (form) => {
+    const d = new FormData(form);
+    await S.cambiarPassword(estado.usuario, almacen, {
+      actual: d.get('actual'),
+      nueva: d.get('nueva'),
+      confirmacion: d.get('confirmacion'),
+    });
+    estado.usuario = buscarUsuario(almacen, estado.usuario.id);
+    toast('Contraseña creada. Bienvenida o bienvenido a EduRed.');
+    renderRuta();
+  },
+  crearUsuario: async (form) => {
+    const d = new FormData(form);
+    const { usuario: nuevo, passwordTemporal } = await S.crearUsuario(estado.usuario, almacen, {
+      nombre: d.get('nombre'),
+      correo: d.get('correo'),
+      rol: d.get('rol'),
+      cursoIds: d.getAll('cursoIds'),
+      estudianteIds: d.getAll('estudianteIds'),
+    });
+    form.reset();
+    avisoCentral(`Cuenta creada para ${nuevo.nombre}. Contraseña temporal: ${passwordTemporal}. `
+      + 'Entrégala en persona: la persona deberá cambiarla al ingresar. No se volverá a mostrar.');
+    renderRuta();
+  },
+  editarUsuario: (form) => {
+    const d = new FormData(form);
+    const cambios = { nombre: d.get('nombre'), correo: d.get('correo') };
+    if (form.querySelector('[name="cursoIds"]')) cambios.cursoIds = d.getAll('cursoIds');
+    if (form.querySelector('[name="estudianteIds"]')) cambios.estudianteIds = d.getAll('estudianteIds');
+    S.editarUsuario(estado.usuario, almacen, d.get('id'), cambios);
+    estado.editandoId = null;
+    toast('Datos actualizados.');
     renderRuta();
   },
   cambiarPassword: async (form) => {

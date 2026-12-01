@@ -46,3 +46,8 @@ export function establecimientoDe(repo, usuario) {
   }
   return null;
 }
+
+// Todas las cuentas del repositorio, de cualquier rol.
+export function todosLosUsuarios(repo) {
+  return TABLAS_USUARIO.flatMap((coleccion) => repo.todos(coleccion));
+}
