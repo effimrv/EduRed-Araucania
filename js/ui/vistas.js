@@ -418,7 +418,7 @@ export function vistaBiblioteca(ctx) {
 // ---------- Tutorías ----------
 
 export function vistaTutorias(ctx) {
-  const { usuario, almacen } = ctx;
+  const { usuario, almacen, filtros } = ctx;
   const docentesDelEstablecimiento = new Set(almacen.filtrar('docentes', (d) => d.establecimientoId === usuario.establecimientoId).map((d) => d.id));
   const tutorias = almacen.todos('tutorias').filter((t) => {
     if (usuario.rol === 'estudiante') return cursosDe(almacen, usuario).includes(t.cursoId);
@@ -474,11 +474,45 @@ export function vistaTutorias(ctx) {
     <h2 class="titulo-seccion">${titulo} <span class="suave">(${lista.length})</span></h2>
     <section class="grid dos" style="margin-bottom:var(--gutter)">${lista.length ? lista.map(tarjeta).join('') : vacio(vaciaTexto)}</section>`;
 
+  // Sesiones anteriores: tabla compacta, con filtro por curso.
+  const cursosPorId = new Map(cursos.map((c) => [c.id, c]));
+  const esDocente = usuario.rol === 'docente';
+  const cursoFiltro = filtros.cursoTutoria ?? '';
+  const cursosConSesiones = [...new Set(pasadas.map((t) => t.cursoId))]
+    .map((id) => cursosPorId.get(id)).filter(Boolean)
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const filasPasadas = cursoFiltro ? pasadas.filter((t) => t.cursoId === cursoFiltro) : pasadas;
+  const registrosDe = (t) => asistencias.filter((a) => a.tutoriaId === t.id);
+  const seccionPasadas = `
+    <h2 class="titulo-seccion">Sesiones anteriores <span class="suave">(${filasPasadas.length})</span></h2>
+    ${pasadas.length ? `
+      <div class="barra-busqueda">
+        <select data-filtro="cursoTutoria" aria-label="Filtrar sesiones por curso">
+          ${opciones([{ value: '', label: 'Todos los cursos' }, ...cursosConSesiones.map((c) => ({ value: c.id, label: c.nombre }))], cursoFiltro)}
+        </select>
+      </div>
+      <div class="tabla-alta">
+        ${tabla([
+          { titulo: 'Fecha', valor: (t) => esc(formatearFecha(t.inicio)) },
+          { titulo: 'Curso', valor: (t) => esc(cursosPorId.get(t.cursoId)?.nombre ?? '—') },
+          { titulo: 'Asignatura', valor: (t) => esc(asignaturaDe(almacen, t.asignaturaId)) },
+          { titulo: 'Inscritos', valor: (t) => `${inscripciones.filter((i) => i.tutoriaId === t.id && i.estado === 'inscrita').length}/${t.cupos}` },
+          { titulo: 'Asistencia', valor: (t) => {
+            const registros = registrosDe(t);
+            if (!registros.length) return '<span class="suave">Sin registrar</span>';
+            return `${Math.round((registros.filter((a) => a.presente).length / registros.length) * 100)}%`;
+          } },
+          ...(esDocente ? [{ titulo: '', valor: (t) => (t.docenteId !== usuario.id ? '' : registrosDe(t).length
+            ? `<a class="boton-enlace" href="#/asistencia/${esc(t.id)}">Ver asistencia</a>`
+            : `<a class="boton-enlace" href="#/asistencia/${esc(t.id)}">Registrar asistencia</a>`) }] : []),
+        ], filasPasadas)}
+      </div>` : vacio('Todavía no hay sesiones realizadas.')}`;
+
   return `
     ${encabezado('Tutorías y asistencia', 'Programación, inscripción y registro de asistencia.')}
     ${formCrear}
     ${seccion('Próximas', proximas, 'No hay tutorías próximas para tu rol.')}
-    ${seccion('Sesiones anteriores', pasadas, 'Todavía no hay sesiones realizadas.')}`;
+    ${seccionPasadas}`;
 }
 
 // Pantalla propia para pasar asistencia: una fila por estudiante con un cuadro para presente o ausente.
