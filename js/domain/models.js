@@ -1,8 +1,10 @@
 // Modelo de dominio de EduRed Araucanía.
-// Cada clase representa una entidad de la BBDD (ver docs/modelo-datos.md).
+// Fuente de verdad: el diagrama E-R "Modelo de datos EduRed Araucanía". Cada clase es una tabla
+// y cada campo lleva el nombre del diagrama (en camelCase: establecimiento_id → establecimientoId).
 
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { PERIODO_RESPALDO } from './periodo.js';
+
 export class ValidationError extends Error {
   constructor(message) {
     super(message);
@@ -10,12 +12,12 @@ export class ValidationError extends Error {
   }
 }
 
-const ROLES = ['estudiante', 'apoderado', 'docente', 'directivo'];
+export const ROLES = ['estudiante', 'apoderado', 'docente', 'directivo'];
 
 class Entidad {
   constructor(datos = {}) {
     this.id = datos.id ?? crypto.randomUUID();
-    this.creadoEn = datos.creadoEn ?? new Date().toISOString();
+    this.creadoEn = datos.creadoEn ?? new Date().toISOString(); // metadatos técnicos, no es un campo del diagrama
   }
 
   toJSON() {
@@ -26,6 +28,8 @@ class Entidad {
     return new this(datos);
   }
 }
+
+const esCorreo = (correo) => typeof correo === 'string' && correo.includes('@');
 
 export class Establecimiento extends Entidad {
   constructor(datos = {}) {
@@ -42,25 +46,26 @@ export class Establecimiento extends Entidad {
   }
 }
 
-export class Usuario extends Entidad {
+// Base de las cuentas con acceso (UK correo, password_hash, salt, activo).
+class Cuenta extends Entidad {
   constructor(datos = {}) {
     super(datos);
     this.nombre = datos.nombre;
     this.correo = datos.correo?.toLowerCase();
-    this.rol = datos.rol;
-    this.establecimientoId = datos.establecimientoId;
-    this.cursoIds = datos.cursoIds ?? []; // docentes: cursos que imparten; estudiantes: su curso
-    this.estudianteIds = datos.estudianteIds ?? []; // apoderados: estudiantes a cargo
     this.passwordHash = datos.passwordHash;
     this.salt = datos.salt;
     this.activo = datos.activo ?? true;
-    this.validar();
+    this.validarCuenta();
   }
 
-  validar() {
+  // El rol lo define la tabla a la que pertenece la cuenta; no se guarda como campo.
+  get rol() {
+    return this.constructor.ROL;
+  }
+
+  validarCuenta() {
     if (!this.nombre) throw new ValidationError('El usuario necesita nombre.');
-    if (!this.correo?.includes('@')) throw new ValidationError('Correo inválido.');
-    if (!ROLES.includes(this.rol)) throw new ValidationError(`Rol desconocido: ${this.rol}.`);
+    if (!esCorreo(this.correo)) throw new ValidationError('Correo inválido.');
   }
 
   toPublico() {
@@ -69,12 +74,53 @@ export class Usuario extends Entidad {
   }
 }
 
+export class Estudiante extends Cuenta {
+  static ROL = 'estudiante';
+
+  constructor(datos = {}) {
+    super(datos);
+    this.establecimientoId = datos.establecimientoId;
+    this.cursoId = datos.cursoId;
+    if (!this.establecimientoId) throw new ValidationError('La estudiante necesita establecimiento.');
+  }
+}
+
+export class Apoderado extends Cuenta {
+  static ROL = 'apoderado';
+
+  constructor(datos = {}) {
+    super(datos);
+    this.estudianteIds = datos.estudianteIds ?? []; // relación "es apoderado de" (N a N)
+  }
+}
+
+export class Docente extends Cuenta {
+  static ROL = 'docente';
+
+  constructor(datos = {}) {
+    super(datos);
+    this.establecimientoId = datos.establecimientoId;
+    if (!this.establecimientoId) throw new ValidationError('El docente necesita establecimiento.');
+  }
+}
+
+export class Directivo extends Cuenta {
+  static ROL = 'directivo';
+
+  constructor(datos = {}) {
+    super(datos);
+    this.establecimientoId = datos.establecimientoId;
+    if (!this.establecimientoId) throw new ValidationError('El directivo necesita establecimiento.');
+  }
+}
+
 export class Curso extends Entidad {
   constructor(datos = {}) {
     super(datos);
+    this.establecimientoId = datos.establecimientoId;
     this.nombre = datos.nombre;
     this.nivel = datos.nivel; // p. ej. '4° básico'
-    this.establecimientoId = datos.establecimientoId;
+    this.anioAcademico = Number(datos.anioAcademico ?? 2026);
   }
 }
 
@@ -83,6 +129,26 @@ export class Asignatura extends Entidad {
     super(datos);
     this.nombre = datos.nombre;
     this.nivel = datos.nivel;
+  }
+}
+
+// Qué docente dicta qué asignatura a qué curso en un periodo.
+export class Asignacion extends Entidad {
+  static ESTADOS = ['activa', 'finalizada', 'cancelada'];
+
+  constructor(datos = {}) {
+    super(datos);
+    this.docenteId = datos.docenteId;
+    this.cursoId = datos.cursoId;
+    this.asignaturaId = datos.asignaturaId;
+    this.periodoCodigo = datos.periodoCodigo ?? PERIODO_RESPALDO;
+    this.estado = datos.estado ?? 'activa';
+    this.validar();
+  }
+
+  validar() {
+    if (!Asignacion.ESTADOS.includes(this.estado)) throw new ValidationError('Estado de asignación inválido.');
+    if (!this.docenteId || !this.cursoId || !this.asignaturaId) throw new ValidationError('La asignación necesita docente, curso y asignatura.');
   }
 }
 
@@ -96,13 +162,11 @@ export class Recurso extends Entidad {
     this.tipo = datos.tipo;
     this.nivel = datos.nivel;
     this.asignaturaId = datos.asignaturaId;
-    this.creadoPor = datos.creadoPor;
-    this.aprobadoPor = datos.aprobadoPor ?? null;
+    this.creadoPorDocenteId = datos.creadoPorDocenteId;
+    this.aprobadoPorDocenteId = datos.aprobadoPorDocenteId ?? null;
     this.estado = datos.estado ?? 'pendiente';
-    this.tamanoKb = datos.tamanoKb ?? 0; // tamaño comprimido para descarga offline
     this.contenido = datos.contenido ?? ''; // texto de la guía, ejercicio o guion del video
     this.enlace = datos.enlace ?? ''; // enlace externo opcional (solo https)
-    this.motivoRechazo = datos.motivoRechazo ?? ''; // obligatorio si el recurso fue rechazado
     this.validar();
   }
 
@@ -110,15 +174,20 @@ export class Recurso extends Entidad {
     if (!this.titulo) throw new ValidationError('El recurso necesita título.');
     if (!this.contenido && !this.enlace) throw new ValidationError('El recurso necesita contenido o un enlace.');
     if (this.enlace && !/^https:\/\/\S+$/.test(this.enlace)) throw new ValidationError('El enlace debe comenzar con https://.');
-    if (this.estado === 'rechazado' && this.motivoRechazo.trim().length < 10) {
-      throw new ValidationError('Un recurso rechazado necesita el motivo del rechazo.');
-    }
     if (!Recurso.TIPOS.includes(this.tipo)) throw new ValidationError('Tipo de recurso inválido.');
     if (!Recurso.ESTADOS.includes(this.estado)) throw new ValidationError('Estado inválido.');
   }
 }
 
+// Tamaño aproximado (KB) de un recurso para descargarlo sin conexión. Se calcula desde su contenido.
+export function tamanoKbDe(recurso) {
+  const bytes = new TextEncoder().encode(`${recurso.contenido ?? ''}${recurso.enlace ?? ''}`).length;
+  return Math.max(1, Math.ceil(bytes / 1024));
+}
+
 export class Tutoria extends Entidad {
+  static ESTADOS = ['programada', 'realizada', 'cancelada'];
+
   constructor(datos = {}) {
     super(datos);
     this.titulo = datos.titulo;
@@ -127,7 +196,7 @@ export class Tutoria extends Entidad {
     this.cursoId = datos.cursoId;
     this.inicio = datos.inicio; // ISO
     this.cupos = Number(datos.cupos ?? 20);
-    this.establecimientoId = datos.establecimientoId;
+    this.estado = datos.estado ?? 'programada';
     this.validar();
   }
 
@@ -135,14 +204,21 @@ export class Tutoria extends Entidad {
     if (!this.titulo) throw new ValidationError('La tutoría necesita título.');
     if (!this.inicio || Number.isNaN(Date.parse(this.inicio))) throw new ValidationError('Fecha de inicio inválida.');
     if (!(this.cupos > 0)) throw new ValidationError('La tutoría necesita al menos un cupo.');
+    if (!Tutoria.ESTADOS.includes(this.estado)) throw new ValidationError('Estado de tutoría inválido.');
   }
 }
 
+// Clave compuesta (tutoria_id, estudiante_id): el id se deriva de ambos para que sea único.
 export class Inscripcion extends Entidad {
+  static ESTADOS = ['inscrita', 'cancelada'];
+
   constructor(datos = {}) {
     super(datos);
     this.tutoriaId = datos.tutoriaId;
     this.estudianteId = datos.estudianteId;
+    this.id = datos.id ?? `${this.tutoriaId}|${this.estudianteId}`;
+    this.estado = datos.estado ?? 'inscrita';
+    if (!Inscripcion.ESTADOS.includes(this.estado)) throw new ValidationError('Estado de inscripción inválido.');
   }
 }
 
@@ -156,20 +232,41 @@ export class Asistencia extends Entidad {
   }
 }
 
+// Nota de una evaluación de un estudiante en una asignación. Única por (estudiante, asignación, evaluación).
 export class Resultado extends Entidad {
   static APROBACION = 4.0; // escala chilena 1,0 a 7,0
 
   constructor(datos = {}) {
     super(datos);
     this.estudianteId = datos.estudianteId;
+    this.asignacionId = datos.asignacionId;
     this.asignaturaId = datos.asignaturaId;
-    this.periodo = datos.periodo; // p. ej. '2026-1'
+    this.nombreEvaluacion = datos.nombreEvaluacion ?? 'Evaluación semestral';
     this.nota = Number(datos.nota);
     this.validar();
   }
 
   validar() {
     if (!(this.nota >= 1 && this.nota <= 7)) throw new ValidationError('La nota debe estar entre 1,0 y 7,0.');
+  }
+}
+
+// Registro de cada corrección de una nota: qué valor había, cuál quedó y por qué.
+export class HistorialNota extends Entidad {
+  constructor(datos = {}) {
+    super(datos);
+    this.resultadoId = datos.resultadoId;
+    this.corregidoPorDocenteId = datos.corregidoPorDocenteId;
+    this.notaAnterior = Number(datos.notaAnterior);
+    this.notaNueva = Number(datos.notaNueva);
+    this.motivo = datos.motivo ?? '';
+    this.fecha = datos.fecha ?? new Date().toISOString();
+    this.validar();
+  }
+
+  validar() {
+    if (!String(this.motivo).trim()) throw new ValidationError('La corrección necesita un motivo.');
+    if (this.notaAnterior === this.notaNueva) throw new ValidationError('La corrección no cambia la nota.');
   }
 }
 
@@ -180,11 +277,11 @@ export class PlanMejora extends Entidad {
   constructor(datos = {}) {
     super(datos);
     this.estudianteId = datos.estudianteId;
-    this.periodo = datos.periodo ?? PERIODO_RESPALDO;
+    this.periodoCodigo = datos.periodoCodigo ?? PERIODO_RESPALDO;
     this.origen = datos.origen ?? 'ia';
     this.estado = datos.estado ?? 'borrador';
     this.pasos = datos.pasos ?? [];
-    this.revisadoPor = datos.revisadoPor ?? null;
+    this.revisadoPorDocenteId = datos.revisadoPorDocenteId ?? null;
     this.validar();
   }
 
@@ -195,47 +292,26 @@ export class PlanMejora extends Entidad {
   }
 }
 
-// Registro de cada corrección de una nota: qué valor había, cuál quedó y por qué.
-export class HistorialNota extends Entidad {
-  constructor(datos = {}) {
-    super(datos);
-    this.resultadoId = datos.resultadoId;
-    this.estudianteId = datos.estudianteId;
-    this.asignaturaId = datos.asignaturaId;
-    this.periodo = datos.periodo;
-    this.notaAnterior = Number(datos.notaAnterior);
-    this.notaNueva = Number(datos.notaNueva);
-    this.motivo = datos.motivo ?? '';
-    this.corregidoPor = datos.corregidoPor;
-    this.validar();
-  }
-
-  validar() {
-    if (!this.motivo.trim()) throw new ValidationError('La corrección necesita un motivo.');
-    if (this.notaAnterior === this.notaNueva) throw new ValidationError('La corrección no cambia la nota.');
-  }
-}
-
 export class Regla extends Entidad {
   constructor(datos = {}) {
     super(datos);
-    this.nombre = datos.nombre;
     this.asignaturaId = datos.asignaturaId;
-    this.umbral = Number(datos.umbral ?? Resultado.APROBACION); // se recomienda si la nota está por debajo
     this.recursoId = datos.recursoId;
-    this.aprobadaPor = datos.aprobadaPor ?? null; // las reglas deben estar aprobadas por un docente
+    this.creadaPorDocenteId = datos.creadaPorDocenteId;
+    this.aprobadaPorDocenteId = datos.aprobadaPorDocenteId ?? null; // las reglas deben estar aprobadas por un docente
+    this.umbral = Number(datos.umbral ?? Resultado.APROBACION); // se recomienda si la nota está por debajo
     this.activa = datos.activa ?? true;
     this.validar();
   }
 
   validar() {
-    if (!this.nombre) throw new ValidationError('La regla necesita nombre.');
     if (!(this.umbral >= 1 && this.umbral <= 7)) throw new ValidationError('El umbral debe estar entre 1,0 y 7,0.');
     if (!this.recursoId) throw new ValidationError('La regla necesita un recurso sugerido.');
+    if (!this.asignaturaId) throw new ValidationError('La regla necesita una asignatura.');
   }
 
   estaVigente() {
-    return this.activa && Boolean(this.aprobadaPor);
+    return this.activa && Boolean(this.aprobadaPorDocenteId);
   }
 }
 
@@ -246,13 +322,13 @@ export class Recomendacion extends Entidad {
   constructor(datos = {}) {
     super(datos);
     this.estudianteId = datos.estudianteId;
-    this.reglaId = datos.reglaId ?? null;
+    this.reglaId = datos.reglaId ?? null; // null cuando la sugiere la IA
     this.recursoId = datos.recursoId;
-    this.motivo = datos.motivo ?? '';
+    this.revisadaPorDocenteId = datos.revisadaPorDocenteId ?? null;
     this.origen = datos.origen ?? 'regla';
+    this.motivo = datos.motivo ?? '';
     // ESTADO_RECOMENDACION.PENDIENTE = sugerencia de IA aún no revisada por un docente: no es visible para el estudiante.
     this.estado = datos.estado ?? ESTADO_RECOMENDACION.SUGERIDA;
-    this.revisadaPor = datos.revisadaPor ?? null;
     this.validar();
   }
 
@@ -262,11 +338,16 @@ export class Recomendacion extends Entidad {
   }
 }
 
+// Cada colección del repositorio. Las cuentas van separadas por tabla, como en el diagrama.
 export const COLECCIONES = {
   establecimientos: Establecimiento,
-  usuarios: Usuario,
   cursos: Curso,
   asignaturas: Asignatura,
+  asignaciones: Asignacion,
+  estudiantes: Estudiante,
+  apoderados: Apoderado,
+  docentes: Docente,
+  directivos: Directivo,
   recursos: Recurso,
   tutorias: Tutoria,
   inscripciones: Inscripcion,
@@ -277,5 +358,3 @@ export const COLECCIONES = {
   reglas: Regla,
   recomendaciones: Recomendacion,
 };
-
-export { ROLES };

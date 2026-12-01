@@ -3,6 +3,7 @@
 import { ESTADO_RECOMENDACION } from './domain/estados.js';
 import { Almacen, ColaSincronizacion } from './core/sync.js';
 import { iniciarSesion } from './core/auth.js';
+import { buscarUsuario } from './core/usuarios.js';
 import { Descargas } from './core/descargas.js';
 import { sesionVencida } from './core/sesion.js';
 import { estudiantesVisibles } from './core/rbac.js';
@@ -10,13 +11,13 @@ import { estadoIA, pedirSugerenciasIA, pedirPlanesIA } from './core/ia.js';
 import * as S from './domain/servicios.js';
 import { ValidationError } from './domain/models.js';
 import { cargarDemo, CUENTAS_DEMO, PASSWORD_DEMO } from './data/seed.js';
-import { esc, toast, encabezado, avisoCentral, confirmarCentral, pedirMotivoCentral } from './ui/componentes.js';
+import { esc, toast, encabezado, avisoCentral, confirmarCentral } from './ui/componentes.js';
 import { VISTAS, vistaPermitida, exportarInforme } from './ui/vistas.js';
 
 const SESION = 'edured:sesion';
 const SIMULAR_OFFLINE = 'edured:simularOffline';
 const VERSION_DATOS = 'edured:versionDatos';
-const VERSION_ACTUAL = '12';
+const VERSION_ACTUAL = '13';
 const ACTIVIDAD = 'edured:ultimaActividad';
 const MENSAJE_INACTIVIDAD = 'Tu sesión se cerró por inactividad. Vuelve a ingresar.';
 const app = document.getElementById('app');
@@ -39,6 +40,7 @@ const estado = {
   recursoAbierto: null,
   aviso: null,
   ia: null,
+  parametro: null,
   iaEnCurso: false,
 };
 
@@ -50,7 +52,7 @@ function sesionGuardada() {
     estado.aviso = MENSAJE_INACTIVIDAD;
     return null;
   }
-  return almacen.buscar('usuarios', id);
+  return buscarUsuario(almacen, id);
 }
 
 function marcarActividad() {
@@ -75,6 +77,7 @@ function ctx() {
     descargas,
     enLinea: almacen.estaEnLinea(),
     recursoAbierto: estado.recursoAbierto,
+    parametro: estado.parametro,
     ia: { ...estado.ia, enCurso: estado.iaEnCurso },
   };
 }
@@ -125,7 +128,7 @@ function vistaLogin() {
 // ---------- Shell ----------
 
 function navegacion() {
-  const claves = Object.keys(VISTAS).filter((k) => vistaPermitida(estado.usuario, k));
+  const claves = Object.keys(VISTAS).filter((k) => !VISTAS[k].oculta && vistaPermitida(estado.usuario, k));
   const actual = rutaActual();
   return claves.map((k) => `
     <a href="#/${k}" ${k === actual ? 'aria-current="page"' : ''}>
@@ -180,7 +183,8 @@ function shell(contenidoHtml) {
 function renderRuta() {
   const u = estado.usuario;
   if (!u) return vistaLogin();
-  const clave = rutaActual();
+  const [clave, parametro] = rutaActual().split('/');
+  estado.parametro = parametro ?? null;
   if (!VISTAS[clave] || !vistaPermitida(u, clave)) {
     location.hash = '#/inicio';
     return;
@@ -228,14 +232,10 @@ const acciones = {
   },
   rechazarRecurso: async ({ id }) => {
     const recurso = almacen.buscar('recursos', id);
-    const motivo = await pedirMotivoCentral(
-      `Vas a rechazar "${recurso?.titulo ?? 'este recurso'}".`,
-      'Motivo del rechazo (quien propuso el recurso lo verá)',
-      'Rechazar recurso',
-    );
-    if (motivo === null) return;
-    S.rechazarRecurso(estado.usuario, almacen, id, motivo);
-    toast('Recurso rechazado. El motivo quedó visible para quien lo propuso.');
+    const confirmado = await confirmarCentral(`¿Rechazar "${recurso?.titulo ?? 'este recurso'}"?`, 'Rechazar');
+    if (!confirmado) return;
+    S.rechazarRecurso(estado.usuario, almacen, id);
+    toast('Recurso rechazado.');
     renderRuta();
   },
   abrirRecurso: ({ id }) => {
@@ -331,7 +331,7 @@ const acciones = {
     renderRuta();
   },
   generarRecomendacionesCurso: async ({ curso }) => {
-    const alcance = estudiantesVisibles(estado.usuario, almacen).filter((e) => !curso || e.cursoIds.includes(curso));
+    const alcance = estudiantesVisibles(estado.usuario, almacen).filter((e) => !curso || e.cursoId === curso);
     const nombreCurso = curso ? almacen.buscar('cursos', curso)?.nombre : null;
     const lugar = nombreCurso ? ` de ${nombreCurso}` : '';
     const confirmado = await confirmarCentral(
@@ -385,7 +385,6 @@ const formularios = {
       tipo: d.get('tipo'),
       asignaturaId: d.get('asignaturaId'),
       nivel: d.get('nivel'),
-      tamanoKb: Number(d.get('tamanoKb')) || 0,
       contenido: d.get('contenido').trim(),
       enlace: d.get('enlace').trim(),
     });
@@ -406,18 +405,18 @@ const formularios = {
   },
   guardarAsistencia: (form) => {
     const marcados = new Set(new FormData(form).getAll('presente'));
-    const inscritos = almacen.filtrar('inscripciones', (i) => i.tutoriaId === form.dataset.tutoria);
+    const inscritos = almacen.filtrar('inscripciones', (i) => i.tutoriaId === form.dataset.tutoria && i.estado === 'inscrita');
     const marcas = inscritos.map((i) => ({ estudianteId: i.estudianteId, presente: marcados.has(i.estudianteId) }));
     S.registrarAsistencia(estado.usuario, almacen, form.dataset.tutoria, marcas);
-    toast('Asistencia guardada.');
-    renderRuta();
+    toast('Asistencia registrada.');
+    location.hash = '#/tutorias';
   },
   registrarResultado: (form) => {
     const d = new FormData(form);
     S.registrarResultado(estado.usuario, almacen, {
       estudianteId: d.get('estudianteId'),
       asignaturaId: d.get('asignaturaId'),
-      periodo: d.get('periodo'),
+      nombreEvaluacion: d.get('nombreEvaluacion').trim(),
       nota: Number(d.get('nota')),
     });
     toast('Nota registrada.');
@@ -440,7 +439,7 @@ const formularios = {
       toast(`Se generaron ${nuevas.length} recomendación(es).`);
     } else {
       const vigentes = almacen.filtrar('recomendaciones', (r) => r.estudianteId === estudianteId && r.estado !== ESTADO_RECOMENDACION.DESCARTADA);
-      const nombre = almacen.buscar('usuarios', estudianteId)?.nombre ?? 'Esta estudiante';
+      const nombre = buscarUsuario(almacen, estudianteId)?.nombre ?? 'Esta estudiante';
       toast(vigentes.length
         ? `${nombre} ya tiene ${vigentes.length} recomendación(es) vigente(s). Cambia el filtro a "Todas" para verlas, o descártalas para proponerlas de nuevo.`
         : `${nombre} no tiene asignaturas con nota bajo el umbral de una regla vigente.`);
@@ -460,7 +459,6 @@ const formularios = {
   guardarRegla: (form) => {
     const d = new FormData(form);
     S.guardarRegla(estado.usuario, almacen, {
-      nombre: d.get('nombre').trim(),
       asignaturaId: d.get('asignaturaId'),
       umbral: Number(d.get('umbral')),
       recursoId: d.get('recursoId'),
@@ -532,7 +530,7 @@ setInterval(() => {
 
 async function arrancar() {
   // Si cambian los datos de demostración, se recargan una vez por versión.
-  if (!almacen.todos('usuarios').length || storage.getItem(VERSION_DATOS) !== VERSION_ACTUAL) {
+  if (!almacen.todos('docentes').length || storage.getItem(VERSION_DATOS) !== VERSION_ACTUAL) {
     await cargarDemo(almacen);
     storage.setItem(VERSION_DATOS, VERSION_ACTUAL);
   }

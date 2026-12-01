@@ -1,5 +1,7 @@
 // Autenticación con contraseñas derivadas con PBKDF2 (SHA-256). Nunca se guarda la contraseña.
 
+import { cuentaPorCorreo } from './usuarios.js';
+
 export const ITERACIONES = 100000;
 
 const encoder = new TextEncoder();
@@ -30,7 +32,8 @@ export class CredencialesInvalidasError extends Error {
 }
 
 export async function iniciarSesion(almacen, correo, password) {
-  const usuario = almacen.filtrar('usuarios', (u) => u.correo === correo.trim().toLowerCase())[0];
+  const cuenta = cuentaPorCorreo(almacen, correo);
+  const usuario = cuenta?.usuario;
   if (!usuario || !usuario.activo) throw new CredencialesInvalidasError();
   const hash = await derivarHash(password, usuario.salt);
   if (hash !== usuario.passwordHash) throw new CredencialesInvalidasError();

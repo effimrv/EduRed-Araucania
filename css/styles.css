@@ -601,3 +601,13 @@ th { color: var(--texto-suave); font-weight: 600; font-size: .8rem; text-transfo
 .manual-sin-conexion h2 { font-size: 1.05rem; margin-bottom: .25rem; }
 .manual-sin-conexion p { margin: 0; }
 .boton-enlace { display: inline-block; padding: .6rem 1rem; border-radius: 10px; background: var(--grad); color: #fff; text-decoration: none; font-weight: 600; }
+
+/* Pasar asistencia: un cuadro por estudiante; sin marcar = ausente, marcado = presente. */
+.lista-asistencia { display: grid; gap: .25rem; }
+.fila-asistencia { display: flex; align-items: center; gap: .75rem; padding: .7rem .5rem; border-bottom: 1px solid #e5e7eb; cursor: pointer; font-weight: 400; margin: 0; }
+.fila-asistencia input[type="checkbox"] { width: 1.5rem; height: 1.5rem; margin: 0; flex: none; accent-color: #2563eb; }
+.fila-asistencia strong { flex: 1; font-weight: 600; }
+.fila-asistencia .estado-presente { display: none; color: #15803d; font-weight: 600; }
+.fila-asistencia .estado-ausente { color: #b91c1c; font-weight: 600; }
+.fila-asistencia input:checked ~ .estado-ausente { display: none; }
+.fila-asistencia input:checked ~ .estado-presente { display: inline; }

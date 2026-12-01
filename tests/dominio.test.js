@@ -5,20 +5,21 @@ import { MemoryStorage, Repositorio } from '../js/core/repository.js';
 import { Almacen, ColaSincronizacion } from '../js/core/sync.js';
 import { PERMISOS, puede, estudiantesVisibles, PermisoDenegadoError } from '../js/core/rbac.js';
 import { iniciarSesion, CredencialesInvalidasError } from '../js/core/auth.js';
-import { Resultado, Recurso, ValidationError, Usuario } from '../js/domain/models.js';
+import { Resultado, Recurso, ValidationError, Estudiante } from '../js/domain/models.js';
 import { Descargas } from '../js/core/descargas.js';
 import { esc } from '../js/ui/componentes.js';
 import { construirPayloadIA, validarRespuestaIA } from '../js/domain/ia.js';
 import { construirPayloadPlanes, validarRespuestaPlanes } from '../js/domain/planes.js';
 import { periodoActual, PERIODO_RESPALDO } from '../js/domain/periodo.js';
 import { sesionVencida, MINUTOS_INACTIVIDAD } from '../js/core/sesion.js';
-import { evaluarReglas, ultimasNotas } from '../js/domain/rules.js';
+import { evaluarReglas, resultadosConPeriodo, ultimasNotas } from '../js/domain/rules.js';
 import { construirInforme, aCSV, promedio, porcentajeAsistencia, filtrarInforme, resumenInforme } from '../js/domain/reports.js';
 import * as S from '../js/domain/servicios.js';
 import { construirDatosDemo, cargarDemo } from '../js/data/seed.js';
 import { MANUALES } from '../js/domain/manuales.js';
 import { VISTAS } from '../js/ui/vistas.js';
 import { MATRIZ_ROLES } from '../js/core/rbac.js';
+import { buscarUsuario } from '../js/core/usuarios.js';
 
 async function crearAlmacen(estaEnLinea = () => true) {
   const almacen = Almacen.crear({
@@ -31,13 +32,13 @@ async function crearAlmacen(estaEnLinea = () => true) {
   return almacen;
 }
 
-const usuarioDe = (almacen, id) => almacen.buscar('usuarios', id);
+const usuarioDe = (almacen, id) => buscarUsuario(almacen, id);
 
 test('validaciones de entidades', () => {
   assert.throws(() => new Resultado({ nota: 7.5 }), ValidationError);
   assert.throws(() => new Recurso({ titulo: 'x', tipo: 'pdf' }), ValidationError);
-  assert.throws(() => new Usuario({ nombre: 'Ana', correo: 'sin-arroba', rol: 'estudiante' }), ValidationError);
-  assert.throws(() => new Usuario({ nombre: 'Ana', correo: 'a@b.cl', rol: 'profesor' }), ValidationError);
+  assert.throws(() => new Estudiante({ nombre: 'Ana', correo: 'sin-arroba', establecimientoId: 'est-urbano', cursoId: 'cur-4a' }), ValidationError);
+  assert.throws(() => new Estudiante({ nombre: 'Ana', correo: 'a@b.cl' }), ValidationError); // sin establecimiento
 });
 
 test('RBAC: matriz por rol', () => {
@@ -53,11 +54,11 @@ test('RBAC: matriz por rol', () => {
 test('alcance de datos: cada rol ve solo lo que le corresponde', async () => {
   const almacen = await crearAlmacen();
   const datos = await construirDatosDemo();
-  const estudiantes = datos.usuarios.filter((u) => u.rol === 'estudiante');
+  const estudiantes = datos.estudiantes;
   const ids = (lista) => lista.map((e) => e.id).sort();
   const nombres = (u) => estudiantesVisibles(u, almacen).map((e) => e.id).sort();
   const urbanos = estudiantes.filter((e) => e.establecimientoId === 'est-urbano');
-  const delCurso = (cursos) => estudiantes.filter((e) => e.cursoIds.some((c) => cursos.includes(c)));
+  const delCurso = (cursos) => estudiantes.filter((e) => cursos.includes(e.cursoId));
   const rurales = estudiantes.filter((e) => e.establecimientoId === 'est-rural');
 
   assert.deepEqual(nombres(usuarioDe(almacen, 'usr-est-ana')), ['usr-est-ana']);
@@ -89,7 +90,7 @@ test('biblioteca: el autor no aprueba su propio recurso', async () => {
   const otro = usuarioDe(almacen, 'usr-docente-rural');
   const aprobado = S.aprobarRecurso(otro, almacen, propuesto.id);
   assert.equal(aprobado.estado, 'aprobado');
-  assert.equal(aprobado.aprobadoPor, 'usr-docente-rural');
+  assert.equal(aprobado.aprobadoPorDocenteId, 'usr-docente-rural');
 });
 
 test('tutorías: inscripción con cupos y asistencia solo del docente a cargo', async () => {
@@ -180,9 +181,9 @@ test('offline: las escrituras se encolan y se sincronizan al volver la red', asy
 
 test('datos demo: todas las cuentas son válidas y el repositorio persiste', async () => {
   const datos = await construirDatosDemo();
-  const estudiantes = datos.usuarios.filter((u) => u.rol === 'estudiante');
-  assert.ok(estudiantes.length >= 60, 'hay un curso completo de estudiantes');
-  assert.equal(datos.usuarios.filter((u) => u.rol !== "estudiante").length, 5);
+  assert.ok(datos.estudiantes.length >= 60, 'hay un curso completo de estudiantes');
+  assert.equal(datos.docentes.length + datos.directivos.length + datos.apoderados.length, 5);
+  assert.equal(datos.asignaciones.length, datos.cursos.length * datos.asignaturas.length, 'cada curso tiene cada asignatura');
   const repo = new Repositorio(new MemoryStorage());
   repo.reemplazarTodo('recursos', datos.recursos);
   assert.equal(repo.todos('recursos').length, datos.recursos.length);
@@ -203,7 +204,7 @@ test('tutorías: el estudiante cancela su inscripción antes del inicio, no desp
   const almacen = await crearAlmacen();
   const ana = usuarioDe(almacen, 'usr-est-ana');
   S.cancelarInscripcion(ana, almacen, 'tut-1');
-  assert.equal(almacen.filtrar('inscripciones', (i) => i.tutoriaId === 'tut-1' && i.estudianteId === ana.id).length, 0);
+  assert.equal(almacen.buscar('inscripciones', 'tut-1|usr-est-ana').estado, 'cancelada');
   assert.throws(() => S.cancelarInscripcion(ana, almacen, 'tut-1'), ValidationError); // ya no está inscrita
 
   // Una tutoría que ya comenzó no admite cancelaciones.
@@ -258,11 +259,11 @@ test('offline: cancelar una inscripción sin red llega al servidor al sincroniza
   let conectado = false;
   const almacen = await crearAlmacen(() => conectado);
   S.cancelarInscripcion(usuarioDe(almacen, 'usr-est-ana'), almacen, 'tut-1');
-  assert.equal(almacen.servidor.filtrar('inscripciones', (i) => i.id === 'ins-1').length, 1);
+  assert.equal(almacen.servidor.buscar('inscripciones', 'tut-1|usr-est-ana').estado, 'inscrita');
 
   conectado = true;
   almacen.sincronizar();
-  assert.equal(almacen.servidor.filtrar('inscripciones', (i) => i.id === 'ins-1').length, 0);
+  assert.equal(almacen.servidor.buscar('inscripciones', 'tut-1|usr-est-ana').estado, 'cancelada');
 });
 
 test('informes: el CSV tiene la misma cabecera con o sin filas', () => {
@@ -291,11 +292,12 @@ test('recursos: necesitan contenido o enlace https', () => {
 test('sin conexión: el equipo guarda recursos hasta su límite y permite quitarlos', () => {
   const storage = new MemoryStorage();
   const descargas = new Descargas(storage, 100);
-  descargas.agregar({ id: 'r1', titulo: 'A', tipo: 'guia', tamanoKb: 60, contenido: 'x', estado: 'aprobado' });
-  descargas.agregar({ id: 'r1', titulo: 'A', tipo: 'guia', tamanoKb: 60, contenido: 'x', estado: 'aprobado' }); // no duplica
+  const sesentaKb = 'x'.repeat(60 * 1024); // el tamaño de un recurso sale de su contenido: 60 KB
+  descargas.agregar({ id: 'r1', titulo: 'A', tipo: 'guia', contenido: sesentaKb, estado: 'aprobado' });
+  descargas.agregar({ id: 'r1', titulo: 'A', tipo: 'guia', contenido: sesentaKb, estado: 'aprobado' }); // no duplica
   assert.equal(descargas.listar().length, 1);
   assert.throws(
-    () => descargas.agregar({ id: 'r2', titulo: 'B', tipo: 'video', tamanoKb: 60, contenido: 'y', estado: 'aprobado' }),
+    () => descargas.agregar({ id: 'r2', titulo: 'B', tipo: 'video', contenido: sesentaKb, estado: 'aprobado' }),
     ValidationError,
   );
   descargas.quitar('r1');
@@ -322,6 +324,7 @@ test('correcciones: el docente corrige dentro de su alcance y queda el historial
   assert.equal(historial[0].notaAnterior, 5.2);
   assert.equal(historial[0].notaNueva, 6.0);
   assert.equal(historial[0].motivo, 'Error de digitación');
+  assert.equal(historial[0].periodo, '2026-1');
 
   assert.throws(() => S.listarCorrecciones(ana, almacen), PermisoDenegadoError);
   assert.equal(S.listarCorrecciones(usuarioDe(almacen, 'usr-directiva'), almacen).length, 1);
@@ -353,7 +356,7 @@ test('cuenta: cambiar contraseña exige la actual, longitud mínima y confirmaci
   await assert.rejects(iniciarSesion(almacen, 'ana@edured.cl', 'demo1234'), CredencialesInvalidasError);
   assert.equal((await iniciarSesion(almacen, 'ana@edured.cl', 'nueva1234')).id, 'usr-est-ana');
   // La contraseña nunca queda en claro en el almacenamiento.
-  assert.equal(almacen.buscar('usuarios', 'usr-est-ana').passwordHash.includes('nueva1234'), false);
+  assert.equal(almacen.buscar('estudiantes', 'usr-est-ana').passwordHash.includes('nueva1234'), false);
 });
 
 test('informes: el resumen y los filtros usan el mismo criterio de riesgo', async () => {
@@ -398,7 +401,7 @@ test('IA: un docente aprueba una sugerencia y solo entonces queda visible', asyn
 
   const aprobada = S.revisarSugerenciaIA(docente, almacen, rec.id, 'aprobar');
   assert.equal(aprobada.estado, 'sugerida');
-  assert.equal(aprobada.revisadaPor, 'usr-docente');
+  assert.equal(aprobada.revisadaPorDocenteId, 'usr-docente');
   assert.throws(() => S.revisarSugerenciaIA(docente, almacen, rec.id, 'descartar'), ValidationError); // ya revisada
 });
 
@@ -464,8 +467,8 @@ test('IA: recursos o estudiantes inventados por la respuesta se descartan', asyn
 test('IA: el payload hacia el servicio no contiene nombres ni datos de contacto', async () => {
   const almacen = await crearAlmacen();
   const datos = construirPayloadIA({
-    estudiantes: almacen.todos('usuarios').filter((u) => u.rol === 'estudiante'),
-    resultados: almacen.todos('resultados'),
+    estudiantes: almacen.todos('estudiantes'),
+    resultados: resultadosConPeriodo(almacen),
     recursos: almacen.todos('recursos'),
   });
   const texto = JSON.stringify(datos);
@@ -589,8 +592,8 @@ test('planes: el docente solo genera y revisa dentro de su alcance; la apoderada
 test('planes: el payload hacia la IA no contiene nombres y solo las asignaturas bajo 4,0', async () => {
   const almacen = await crearAlmacen();
   const datos = construirPayloadPlanes({
-    estudiantes: almacen.todos('usuarios').filter((u) => u.rol === 'estudiante'),
-    resultados: almacen.todos('resultados'),
+    estudiantes: almacen.todos('estudiantes'),
+    resultados: resultadosConPeriodo(almacen),
     recursos: almacen.todos('recursos'),
   });
   const texto = JSON.stringify(datos);
@@ -610,35 +613,24 @@ test('reglas: una recomendación descartada no impide proponerla de nuevo', asyn
   assert.equal(nueva.length, 1, 'tras descartarla, el docente puede proponerla otra vez');
 });
 
-test('rechazo: exige un motivo y lo deja registrado para quien propuso el recurso', async () => {
+test('rechazo: solo lo revisa otro docente y el recurso queda rechazado', async () => {
   const almacen = await crearAlmacen();
   const rural = usuarioDe(almacen, 'usr-docente-rural');
   const urbano = usuarioDe(almacen, 'usr-docente');
-  // rec-4 fue propuesto por la docente rural: ella no puede rechazarlo.
-  assert.throws(() => S.rechazarRecurso(rural, almacen, 'rec-4', 'Motivo suficiente.'), PermisoDenegadoError);
-  assert.throws(() => S.rechazarRecurso(urbano, almacen, 'rec-4', ''), ValidationError);
-  assert.throws(() => S.rechazarRecurso(urbano, almacen, 'rec-4', 'corto'), ValidationError);
-  assert.equal(almacen.buscar('recursos', 'rec-4').estado, 'pendiente', 'sin motivo nada cambia');
+  // rec-4 fue propuesto por el docente rural: él no puede rechazarlo.
+  assert.throws(() => S.rechazarRecurso(rural, almacen, 'rec-4'), PermisoDenegadoError);
 
-  const rechazado = S.rechazarRecurso(urbano, almacen, 'rec-4', '  El contenido no indica fuentes.  ');
+  const rechazado = S.rechazarRecurso(urbano, almacen, 'rec-4');
   assert.equal(rechazado.estado, 'rechazado');
-  assert.equal(rechazado.motivoRechazo, 'El contenido no indica fuentes.');
-  assert.equal(rechazado.aprobadoPor, 'usr-docente');
-});
-
-test('rechazo: un recurso rechazado sin motivo no se puede guardar', () => {
-  assert.throws(() => new Recurso({
-    titulo: 'Guía', tipo: 'guia', nivel: '4° básico', asignaturaId: 'asg-len',
-    contenido: 'Texto', estado: 'rechazado', motivoRechazo: '',
-  }), ValidationError);
+  assert.equal(rechazado.aprobadoPorDocenteId, 'usr-docente');
 });
 
 test('planes: los estudiantes se envían por lotes para que cada respuesta quepa en el límite', async () => {
   const almacen = await crearAlmacen();
   const docente = usuarioDe(almacen, 'usr-docente');
-  const alcance = estudiantesVisibles(docente, almacen).filter((e) => e.cursoIds.includes('cur-4a'));
+  const alcance = estudiantesVisibles(docente, almacen).filter((e) => e.cursoId === 'cur-4a');
   const elegibles = construirPayloadPlanes({
-    estudiantes: alcance, resultados: almacen.todos('resultados'), recursos: almacen.todos('recursos'),
+    estudiantes: alcance, resultados: resultadosConPeriodo(almacen), recursos: almacen.todos('recursos'),
   }).estudiantes.length;
   assert.ok(elegibles > 5, 'el curso tiene más de un lote de estudiantes con apoyo');
 
@@ -660,13 +652,16 @@ test('periodo: el periodo activo sale de las notas y los planes anteriores sigue
   const ana = usuarioDe(almacen, 'usr-est-ana');
   // Un plan aprobado de un periodo anterior no debe desaparecer cuando cambia el periodo activo.
   almacen.insertar('planes', {
-    estudianteId: ana.id, periodo: '2025-2', origen: 'ia', estado: 'aprobado',
+    estudianteId: ana.id, periodoCodigo: '2025-2', origen: 'ia', estado: 'aprobado',
     pasos: [{ asignaturaId: 'asg-len', titulo: 'Repasa', descripcion: 'Lee cada día.', recursoId: null }],
   });
-  almacen.insertar('resultados', { estudianteId: ana.id, asignaturaId: 'asg-len', periodo: '2027-1', nota: 5 });
-  assert.equal(periodoActual(almacen.todos('resultados')), '2027-1');
+  const asignacion2027 = almacen.insertar('asignaciones', {
+    docenteId: 'usr-docente', cursoId: 'cur-4a', asignaturaId: 'asg-len', periodoCodigo: '2027-1',
+  });
+  almacen.insertar('resultados', { estudianteId: ana.id, asignacionId: asignacion2027.id, asignaturaId: 'asg-len', nota: 5 });
+  assert.equal(periodoActual(resultadosConPeriodo(almacen)), '2027-1');
   assert.equal(S.planesDeEstudiante(ana, almacen).length, 1);
-  assert.equal(S.planesDeEstudiante(ana, almacen)[0].periodo, '2025-2');
+  assert.equal(S.planesDeEstudiante(ana, almacen)[0].periodoCodigo, '2025-2');
 });
 
 test('reglas: una regla sin aprobación no se puede activar ni desactivar', async () => {

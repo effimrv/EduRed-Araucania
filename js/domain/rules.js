@@ -4,6 +4,18 @@
 
 import { ESTADO_RECOMENDACION } from './estados.js';
 import { Recomendacion } from './models.js';
+import { PERIODO_RESPALDO } from './periodo.js';
+
+// El periodo no está en la nota: viene de la asignación en la que se registró.
+export function conPeriodo(resultados, asignaciones) {
+  const periodos = new Map(asignaciones.map((a) => [a.id, a.periodoCodigo]));
+  return resultados.map((r) => ({ ...r, periodo: periodos.get(r.asignacionId) ?? PERIODO_RESPALDO }));
+}
+
+// Resultados de un repositorio (Almacen) con su periodo ya calculado.
+export function resultadosConPeriodo(repo) {
+  return conPeriodo(repo.todos('resultados'), repo.todos('asignaciones'));
+}
 
 // Devuelve la última nota (por periodo) de cada asignatura del estudiante.
 export function ultimasNotas(resultados, estudianteId) {
@@ -18,6 +30,7 @@ export function ultimasNotas(resultados, estudianteId) {
 }
 
 // Calcula las recomendaciones nuevas para un estudiante. No guarda nada: quien llama decide.
+// `resultados` debe venir con periodo (ver conPeriodo).
 export function evaluarReglas({ estudiante, reglas, resultados, recomendaciones = [] }) {
   const notas = ultimasNotas(resultados, estudiante.id);
   const nuevas = [];

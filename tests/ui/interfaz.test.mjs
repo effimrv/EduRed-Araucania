@@ -316,7 +316,7 @@ test(saltar('IA: una sugerencia pendiente la ve el docente; el estudiante solo l
   await page.evaluate((motivo) => {
     const nueva = {
       id: 'rec-ia-prueba', estudianteId: 'usr-est-benjamin', reglaId: null, recursoId: 'rec-3',
-      motivo, origen: 'ia', estado: 'pendiente_revision', revisadaPor: null, creadoEn: new Date().toISOString(),
+      motivo, origen: 'ia', estado: 'pendiente_revision', revisadaPorDocenteId: null, creadoEn: new Date().toISOString(),
     };
     ['edured:recomendaciones', 'edured-servidor:recomendaciones'].forEach((clave) => {
       const lista = JSON.parse(localStorage.getItem(clave));
@@ -351,9 +351,9 @@ test(saltar('planes de mejora: el docente aprueba un borrador; la estudiante lo 
   // Un borrador de plan, como si la IA lo hubiera creado (en la copia local y en el servidor).
   await page.evaluate((titulo) => {
     const plan = {
-      id: 'plan-prueba', estudianteId: 'usr-est-ana', periodo: '2026-1', origen: 'ia', estado: 'borrador',
+      id: 'plan-prueba', estudianteId: 'usr-est-ana', periodoCodigo: '2026-1', origen: 'ia', estado: 'borrador',
       pasos: [{ asignaturaId: 'asg-len', titulo, descripcion: 'Lee cada día diez minutos en voz alta.', recursoId: 'rec-1' }],
-      revisadoPor: null, creadoEn: new Date().toISOString(),
+      revisadoPorDocenteId: null, creadoEn: new Date().toISOString(),
     };
     ['edured:planes', 'edured-servidor:planes'].forEach((c) => localStorage.setItem(c, JSON.stringify([...JSON.parse(localStorage.getItem(c) ?? '[]'), plan])));
   }, paso);
@@ -376,23 +376,14 @@ test(saltar('planes de mejora: el docente aprueba un borrador; la estudiante lo 
   await cerrar();
 });
 
-test(saltar('rechazo de recursos: el docente escribe el motivo y quien propuso el recurso lo ve'), { skip: !disponible }, async () => {
+test(saltar('rechazo de recursos: el docente confirma el rechazo y el recurso queda rechazado'), { skip: !disponible }, async () => {
   const { page, cerrar } = await nuevaSesionDeNavegador();
-  const motivo = 'El contenido no indica fuentes.';
   await entrar(page, 'docente@edured.cl');
   await irA(page, '#/biblioteca');
   await page.click('button[data-action="rechazarRecurso"][data-id="rec-4"]');
-  await page.waitForSelector('.aviso-central textarea');
-  // Sin motivo no se rechaza: el campo es obligatorio.
-  await page.click('.aviso-central button[type="submit"]');
-  assert.ok(await page.$('.aviso-central textarea'), 'el aviso sigue abierto sin motivo');
-  await page.type('.aviso-central textarea', motivo);
-  await page.click('.aviso-central button[type="submit"]');
+  await page.waitForSelector('.aviso-central [data-confirmar]');
+  await page.click('.aviso-central [data-confirmar]');
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Recurso rechazado')));
-
-  await cambiarCuenta(page, 'docente.rural@edured.cl');
-  await irA(page, '#/biblioteca');
-  await page.waitForFunction((t) => document.querySelector('#vista').innerText.includes(t), {}, motivo);
   await cerrar();
 });
 
@@ -411,12 +402,11 @@ test(saltar('UAT E8: la estudiante cancela su inscripción antes del inicio'), {
 test(saltar('UAT E9: el docente registra la asistencia de una tutoría'), { skip: !disponible }, async () => {
   const { page, cerrar } = await nuevaSesionDeNavegador();
   await entrar(page, 'docente@edured.cl');
-  await irA(page, '#/tutorias');
-  await page.$$eval('details', (ds) => ds.forEach((d) => { d.open = true; }));
+  await irA(page, '#/asistencia/tut-1');
   const formulario = 'form[data-form="guardarAsistencia"][data-tutoria="tut-1"]';
   await page.click(`${formulario} input[name="presente"][value="usr-est-ana"]`);
   await page.click(`${formulario} button[type="submit"]`);
-  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Asistencia guardada')));
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Asistencia registrada')));
   const registro = await page.evaluate(() => JSON.parse(localStorage.getItem('edured:asistencias'))
     .find((a) => a.tutoriaId === 'tut-1' && a.estudianteId === 'usr-est-ana'));
   assert.equal(registro?.presente, true);

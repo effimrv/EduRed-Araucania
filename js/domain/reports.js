@@ -28,7 +28,7 @@ export function construirInforme(usuario, almacen) {
 
   return estudiantesVisibles(usuario, almacen).map((estudiante) => {
     const mias = (lista) => lista.filter((x) => x.estudianteId === estudiante.id);
-    const curso = estudiante.cursoIds.map((id) => cursos.get(id)?.nombre).filter(Boolean)[0] ?? '—';
+    const curso = cursos.get(estudiante.cursoId)?.nombre ?? '—';
     return {
       estudiante: estudiante.nombre,
       curso,
